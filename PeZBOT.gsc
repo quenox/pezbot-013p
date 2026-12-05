@@ -23,6 +23,8 @@
 //   svr_pezbots_smart     1     IA mejorada (0 = comportamiento 012p + optimizaciones)
 //   svr_pezbots_awareness 2000  radio de conocimiento en TDM/FFA (0 = sin limite, como 012p)
 //   svr_pezbots_retreat   1     los bots heridos se esconden a curarse (0 = desactivado)
+//   svr_pezbots_spawnprotect      3  segundos de proteccion al reaparecer (0 = desactivada)
+//   svr_pezbots_spawnprotect_bots 1  los bots tambien la reciben (0 = solo jugadores humanos)
 // La dificultad sigue controlandose con svr_pezbots_skill (0.0 - 1.0): ahora tambien
 // afecta al tiempo de reaccion, la velocidad de giro, la anticipacion y la dispersion.
 //
@@ -58,6 +60,8 @@ init()
 	if (getdvar("svr_pezbots_smart") == "")            setdvar("svr_pezbots_smart", 1);
 	if (getdvar("svr_pezbots_awareness") == "")        setdvar("svr_pezbots_awareness", 2000);
 	if (getdvar("svr_pezbots_retreat") == "")          setdvar("svr_pezbots_retreat", 1);
+	if (getdvar("svr_pezbots_spawnprotect") == "")      setdvar("svr_pezbots_spawnprotect", 3);
+	if (getdvar("svr_pezbots_spawnprotect_bots") == "") setdvar("svr_pezbots_spawnprotect_bots", 1);
 	
 	level.maxroundCount = getdvarint("svr_pezbots_roundCount", 2, 0, 32, "int");
 	level.roundCount = getdvarint("tdm_roundCount", 0, 0, 32, "int");
@@ -134,6 +138,9 @@ init()
     thread MonitorHumanSnipers();
     thread DisableHelicopterHardpoint();
     // fin gemini sugerencia
+
+    // proteccion de aparicion para humanos y bots (ver PezAI_SpawnProtInit)
+    thread PezAI_SpawnProtInit();
 
 }
 
@@ -6368,6 +6375,13 @@ PezAI_RefreshConfig()
     level.pezRegen = true;
     if(getdvar("scr_player_healthregentime") != "" && getdvarFloat("scr_player_healthregentime") <= 0.0)
         level.pezRegen = false;
+
+    // proteccion de aparicion: segundos sin recibir dano al reaparecer (0 = desactivada)
+    spawnProt = getdvarFloat("svr_pezbots_spawnprotect");
+    if(spawnProt < 0.0)
+        spawnProt = 0.0;
+    level.pezSpawnProtMs = int(spawnProt * 1000.0);
+    level.pezSpawnProtBots = (getdvarInt("svr_pezbots_spawnprotect_bots") != 0);
 }
 
 PezAI_ConfigWatcher()
@@ -7763,6 +7777,17 @@ HookSniperDamage()
 */
 SniperCallback_PlayerDamage(eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDeath, sWeapon, vPoint, vDir, sHitLoc, timeOffset)
 {
+    // --- Proteccion de aparicion (ver PezAI_SpawnProtInit) ---
+    // 1) Quien hace dano a otro jugador pierde su propia proteccion.
+    //    (borra estas 2 lineas si quieres que dure siempre el tiempo completo)
+    if(isDefined(eAttacker) && isPlayer(eAttacker) && eAttacker != self)
+        eAttacker.pezSpawnProtUntil = 0;
+
+    // 2) Si la victima acaba de reaparecer, el golpe se ignora: ni dano, ni
+    //    retroceso, ni marcador de impacto para el atacante.
+    if(self PezAI_SpawnProtBlocks(sMeansOfDeath))
+        return;
+
     if (IsHumanPlayer(eAttacker) && isDefined(sWeapon) && IsHumanSniperWeapon(sWeapon))
     {
         iDamage = 1000;
@@ -8266,4 +8291,99 @@ DisableHelicopterHardpoint()
 
         wait 0.1;
     }
+}
+
+
+/*
+===============================================================================
+ PROTECCION DE APARICION (spawn protection)
+
+ Proposito:
+   El CoD4 1.7 base no trae invulnerabilidad al reaparecer: solo elige el punto
+   de aparicion con una heuristica (_spawnlogic) que no garantiza nada, y con
+   bots moviendose por todo el mapa puede igualmente caer frente a enemigos.
+   Aqui, cada vez que un jugador (humano o bot) reaparece, recibe unos segundos
+   en los que no recibe dano para que le de tiempo a reaccionar y arrancar.
+
+ Reglas:
+   - Dura svr_pezbots_spawnprotect segundos (0 = desactivada). Se puede cambiar
+     en caliente: PezAI_ConfigWatcher refresca los dvars cada segundo.
+   - svr_pezbots_spawnprotect_bots 0 deja la proteccion solo para humanos.
+   - No se aplica a la primera aparicion de la ronda (prematch): ahi todos
+     estan congelados en sus zonas de inicio.
+   - Se pierde antes de tiempo si el protegido hace dano a otro jugador.
+   - El suicidio (MOD_SUICIDE) y las zonas de muerte del mapa (MOD_TRIGGER_HURT)
+     siguen matando: BotSuicide() usa Suicide() cuando un bot se sale del mapa.
+   - El bloqueo del dano se hace en SniperCallback_PlayerDamage (el hook de
+     dano que ya existia), asi que tambien cubre el cuchillo de los bots.
+===============================================================================
+*/
+PezAI_SpawnProtInit()
+{
+    // jugadores que ya estaban conectados cuando arranco el script
+    players = getentarray("player", "classname");
+    for(i = 0; i < players.size; i++)
+        players[i] thread PezAI_SpawnProtWatch();
+
+    // jugadores que se conecten despues (los bots tambien disparan "connected")
+    for(;;)
+    {
+        level waittill("connected", player);
+        player thread PezAI_SpawnProtWatch();
+    }
+}
+
+// Un vigilante por jugador: avisa en cada reaparicion ("spawned_player").
+PezAI_SpawnProtWatch()
+{
+    self endon("disconnect");
+
+    // evita duplicar el vigilante si el jugador se detecta por las dos vias
+    if(isDefined(self.pezSpawnProtWatching))
+        return;
+    self.pezSpawnProtWatching = true;
+
+    for(;;)
+    {
+        self waittill("spawned_player");
+        self PezAI_SpawnProtOnSpawn();
+    }
+}
+
+// Se llama justo al reaparecer: fija hasta cuando dura la proteccion.
+PezAI_SpawnProtOnSpawn()
+{
+    self.pezSpawnProtUntil = 0;
+
+    if(!isDefined(level.pezSpawnProtMs) || level.pezSpawnProtMs <= 0)
+        return;
+
+    // primera aparicion de la ronda: todos estan congelados en el prematch
+    if(isDefined(level.inPrematchPeriod) && level.inPrematchPeriod)
+        return;
+
+    // bots opcionales (svr_pezbots_spawnprotect_bots 0 = solo humanos)
+    if(!IsHumanPlayer(self) && isDefined(level.pezSpawnProtBots) && !level.pezSpawnProtBots)
+        return;
+
+    self.pezSpawnProtUntil = gettime() + level.pezSpawnProtMs;
+}
+
+// true si self (la victima) esta protegido frente a este tipo de dano.
+PezAI_SpawnProtBlocks(sMeansOfDeath)
+{
+    if(!isDefined(self.pezSpawnProtUntil) || self.pezSpawnProtUntil <= 0)
+        return false;
+
+    if(gettime() >= self.pezSpawnProtUntil)
+    {
+        self.pezSpawnProtUntil = 0;
+        return false;
+    }
+
+    // el suicidio y las zonas de muerte del mapa siempre deben matar
+    if(isDefined(sMeansOfDeath) && (sMeansOfDeath == "MOD_SUICIDE" || sMeansOfDeath == "MOD_TRIGGER_HURT"))
+        return false;
+
+    return true;
 }
