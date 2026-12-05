@@ -61,7 +61,7 @@ init()
 	if (getdvar("svr_pezbots_awareness") == "")        setdvar("svr_pezbots_awareness", 2000);
 	if (getdvar("svr_pezbots_retreat") == "")          setdvar("svr_pezbots_retreat", 1);
 	if (getdvar("svr_pezbots_spawnprotect") == "")      setdvar("svr_pezbots_spawnprotect", 3);
-	if (getdvar("svr_pezbots_spawnprotect_bots") == "") setdvar("svr_pezbots_spawnprotect_bots", 1);
+	if (getdvar("svr_pezbots_spawnprotect_bots") == "") setdvar("svr_pezbots_spawnprotect_bots", 0);
 	
 	level.maxroundCount = getdvarint("svr_pezbots_roundCount", 2, 0, 32, "int");
 	level.roundCount = getdvarint("tdm_roundCount", 0, 0, 32, "int");
@@ -140,6 +140,8 @@ init()
     // fin gemini sugerencia
 
     // proteccion de aparicion para humanos y bots (ver PezAI_SpawnProtInit)
+    level.pezSpawnProtLabel = &"PROTECCION ACTIVA: ";
+    precacheString(level.pezSpawnProtLabel);
     thread PezAI_SpawnProtInit();
 
 }
@@ -7778,14 +7780,14 @@ HookSniperDamage()
 SniperCallback_PlayerDamage(eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDeath, sWeapon, vPoint, vDir, sHitLoc, timeOffset)
 {
     // --- Proteccion de aparicion (ver PezAI_SpawnProtInit) ---
-    // 1) Quien hace dano a otro jugador pierde su propia proteccion.
-    //    (borra estas 2 lineas si quieres que dure siempre el tiempo completo)
-    if(isDefined(eAttacker) && isPlayer(eAttacker) && eAttacker != self)
-        eAttacker.pezSpawnProtUntil = 0;
-
-    // 2) Si la victima acaba de reaparecer, el golpe se ignora: ni dano, ni
+    // 1) Si la victima acaba de reaparecer, el golpe se ignora: ni dano, ni
     //    retroceso, ni marcador de impacto para el atacante.
     if(self PezAI_SpawnProtBlocks(sMeansOfDeath))
+        return;
+
+    // 2) Si el atacante sigue protegido al reaparecer, tampoco puede hacer
+    //    dano a otros jugadores hasta que termine su proteccion.
+    if(isDefined(eAttacker) && isPlayer(eAttacker) && eAttacker != self && eAttacker PezAI_SpawnProtBlocks(sMeansOfDeath))
         return;
 
     if (IsHumanPlayer(eAttacker) && isDefined(sWeapon) && IsHumanSniperWeapon(sWeapon))
@@ -8367,6 +8369,90 @@ PezAI_SpawnProtOnSpawn()
         return;
 
     self.pezSpawnProtUntil = gettime() + level.pezSpawnProtMs;
+    self thread PezAI_SpawnProtBlink();
+    if(IsHumanPlayer(self))
+        self thread PezAI_SpawnProtHud();
+}
+
+// Muestra un contador regresivo en el HUD del jugador humano mientras dura su proteccion.
+PezAI_SpawnProtHud()
+{
+    self endon("disconnect");
+    self notify("pez_spawnprot_hud_end");
+    self endon("pez_spawnprot_hud_end");
+
+    if(isDefined(self.pezSpawnProtHudTimer))
+    {
+        self.pezSpawnProtHudTimer destroy();
+        self.pezSpawnProtHudTimer = undefined;
+    }
+
+    wait 0.05;
+
+    if(!isDefined(self.pezSpawnProtUntil) || gettime() >= self.pezSpawnProtUntil || !isDefined(self.sessionstate) || self.sessionstate != "playing" || !isAlive(self))
+        return;
+
+    remaining = (self.pezSpawnProtUntil - gettime()) / 1000.0;
+    if(remaining <= 0.0)
+        return;
+
+    timerHud = newClientHudElem(self);
+    timerHud.horzAlign = "center";
+    timerHud.vertAlign = "middle";
+    timerHud.alignX = "center";
+    timerHud.alignY = "middle";
+    timerHud.x = 0;
+    timerHud.y = 0;
+    timerHud.font = "objective";
+    timerHud.fontScale = 1.5;
+    timerHud.color = (1.0, 0.85, 0.2);
+    timerHud.alpha = 0.95;
+    timerHud.hideWhenInMenu = true;
+
+    // Concatena tu mensaje personalizado justo antes de los numeros
+    timerHud.label = level.pezSpawnProtLabel;
+    timerHud setTenthsTimer(remaining);
+
+    self.pezSpawnProtHudTimer = timerHud;
+
+    while(isDefined(self.pezSpawnProtUntil) && gettime() < self.pezSpawnProtUntil && isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self))
+        wait 0.1;
+
+    if(isDefined(timerHud))
+        timerHud destroy();
+
+    if(isDefined(self) && isPlayer(self))
+        self.pezSpawnProtHudTimer = undefined;
+}
+
+// Hace parpadear al jugador/bot mientras dura la proteccion de aparicion.
+PezAI_SpawnProtBlink()
+{
+    self endon("disconnect");
+    self notify("pez_spawnprot_blink_end");
+    self endon("pez_spawnprot_blink_end");
+
+    self show();
+    wait 0.05;
+
+    while(isDefined(self.pezSpawnProtUntil) && gettime() < self.pezSpawnProtUntil && isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self))
+    {
+        self hide();
+        wait 0.1;
+
+        if(!isDefined(self) || !isPlayer(self))
+            return;
+
+        self show();
+
+        if(!isDefined(self.pezSpawnProtUntil) || gettime() >= self.pezSpawnProtUntil || !isDefined(self.sessionstate) || self.sessionstate != "playing" || !isAlive(self))
+            break;
+
+        wait 0.1;
+    }
+
+    if(isDefined(self) && isPlayer(self))
+        self show();
 }
 
 // true si self (la victima) esta protegido frente a este tipo de dano.
