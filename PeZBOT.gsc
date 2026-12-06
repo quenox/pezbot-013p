@@ -81,14 +81,14 @@ init()
 	if (getdvar("svr_pezbots_playstyle") == "1")
 	{
 	    level.botCrouchObj = 500;
-		level.botwalkspeed = 6.0;
-		level.botRunDist = 600;
+		level.botwalkspeed = 8.5;
+		level.botRunDist = 350;
 	}
 	else
 	{
 	    level.botCrouchObj = 1200;
-		level.botwalkspeed = 5.5;
-		level.botRunDist = 2000;
+		level.botwalkspeed = 8.0;
+		level.botRunDist = 550;
 	}
 	
 	setdvar("svr_pezbots_classPicker", 0);
@@ -140,7 +140,7 @@ init()
     // fin gemini sugerencia
 
     // proteccion de aparicion para humanos y bots (ver PezAI_SpawnProtInit)
-    level.pezSpawnProtLabel = &"PROTECCION ACTIVA: ";
+    level.pezSpawnProtLabel = &"Protegido por KenoConejo: ";
     precacheString(level.pezSpawnProtLabel);
     thread PezAI_SpawnProtInit();
 
@@ -1910,14 +1910,14 @@ if(getDvar("svr_pezbots_useperks") == "1")
 	    if(randomInt(3) != 0)
 		{
 			self.botCrouchObj = 500;
-			self.botwalkspeed = 6.0;
-			self.botRunDist = 600;
+			self.botwalkspeed = 8.5;
+			self.botRunDist = 350;
 	    }
 		else
 		{
 			self.botCrouchObj = 1200;
-			self.botwalkspeed = 5.5;
-			self.botRunDist = 2000;
+			self.botwalkspeed = 8.0;
+			self.botRunDist = 550;
 		}
 	}
 	else
@@ -3068,7 +3068,7 @@ PeZBOTMainLoop()
                             if(self PezAI_CanFireNow())
                             {
                                 // Revival 0.0.27-test: contextual tactical utility.
-                                if(self ShouldUseTacticalUtility(dist))
+                                if(!self PezAI_IsSpawnProtected() && self ShouldUseTacticalUtility(dist))
                                 {
                                     self thread ThrowGrenade(dist);
                                     self waittill("StopShooting");
@@ -3089,8 +3089,8 @@ PeZBOTMainLoop()
 							}
                         }
   
-                        //Dodge
-                        if((gettime()-self.dodgeTimer) > randomintrange(1000, 1500) || isdefined(self.vDodgeObjective))
+                        //Dodge (mas frecuente y activo al iniciar combate, como un jugador humano)
+                        if(self.currentGoal == "none" || (gettime()-self.dodgeTimer) > randomintrange(450, 850) || isdefined(self.vDodgeObjective))
                         {
 //                          Print3d(self.origin + (0,0,70), "dodging", (1,0,0), 4);
                             self.dodgeTimer = gettime();
@@ -3150,7 +3150,7 @@ PeZBOTMainLoop()
                         {
                             dist = distance(self.origin, level.chopper.origin);
 							//bang bang
-                            if(randomint(15) >= 1) // decrease rnd value to increase chance of rpg strike
+                            if(randomint(15) >= 1 || self PezAI_IsSpawnProtected()) // decrease rnd value to increase chance of rpg strike
                             {
                                 self thread ShootWeapon();
                             }
@@ -3638,8 +3638,8 @@ PeZBOTMainLoop()
           self thread ShootWeapon();
 
           direction = VectorNormalize((randomfloatrange(-1.0, 1.0), randomfloatrange(-1.0, 1.0), 0));
-          safeMoveToPos = self FindSafeMoveToPos(direction, randomfloatrange(25.0, 75.0));
-          moveSpeed = 3.0;
+          safeMoveToPos = self FindSafeMoveToPos(direction, randomfloatrange(45.0, 110.0));
+          moveSpeed = self.botwalkspeed * 0.85;
           
           //move
           self BotMove(safeMoveToPos, moveSpeed);
@@ -3831,8 +3831,9 @@ ThrowGrenade(dist)
 	self endon("disconnect");
 	self endon("killed_player");
 	
-    if(self.bThrowingGrenade || (isDefined(level.gameEnded) && level.gameEnded) || (isDefined(level.inPrematchPeriod) && level.inPrematchPeriod))
+    if(self.bThrowingGrenade || self PezAI_IsSpawnProtected() || (isDefined(level.gameEnded) && level.gameEnded) || (isDefined(level.inPrematchPeriod) && level.inPrematchPeriod))
     {
+        self notify("StopShooting");
         return;
     }
   
@@ -4159,7 +4160,7 @@ MonitorMovement()
 				if(isdefined(dist) && dist >= self.botRunDist)
 				{
 				   newMoveType = "run";
-				   self.fMoveSpeed = 9.0;
+				   self.fMoveSpeed = 12.5;
 				}
 				else
 				{
@@ -4174,10 +4175,10 @@ MonitorMovement()
 			}
 		}
 
-    //shooting, move sloooow
+    //shooting, keep moving actively like a human player
     if(self.bShooting)
     {
-        self.fMoveSpeed = 3.0;
+        self.fMoveSpeed = self.botwalkspeed * 0.85;
     }    
 
     if(!self.bThrowingGrenade)
@@ -4228,15 +4229,6 @@ BotMoveThread()
   
   while(1)
   {
-    // Revival 0.0.14:
-    // Hold actual position during the short real firing burst. This avoids
-    // sliding through combat without touching PeZBOT's weapon/animation layer.
-    if(isdefined(self.bShooting) && self.bShooting)
-    {
-      wait 0.05;
-      continue;
-    }
-
     if(self IsStunned()/* || level.gameEnded || level.inPrematchPeriod*/)
     {
       self notify( "BotMovementComplete" );
@@ -4742,7 +4734,7 @@ BotGoal_DynWaypointFollowGoal()
         tempWp = (self.dynWaypointList[self.currDynWaypoint][0], self.dynWaypointList[self.currDynWaypoint][1], self.origin[2]);
        
 
-          self BotMove(tempWp, 4.0);
+          self BotMove(tempWp, self.botwalkspeed);
 
       }
     }
@@ -5458,11 +5450,11 @@ BotGoal_StaticWaypointFollowGoal()
             
             if(self.bFaceNearestEnemy)
             {
-              self BotMove(tempWp, 6.0); //walk
+              self BotMove(tempWp, self.botwalkspeed); //walk
             }
             else
             {
-              self BotMove(tempWp, 11.0); //sprint
+              self BotMove(tempWp, 12.5); //sprint
             }
           
             self.bClampToGround = true;
@@ -8371,7 +8363,10 @@ PezAI_SpawnProtOnSpawn()
     self.pezSpawnProtUntil = gettime() + level.pezSpawnProtMs;
     self thread PezAI_SpawnProtBlink();
     if(IsHumanPlayer(self))
+    {
         self thread PezAI_SpawnProtHud();
+        self thread PezAI_SpawnProtBlockGrenades();
+    }
 }
 
 // Muestra un contador regresivo en el HUD del jugador humano mientras dura su proteccion.
@@ -8455,8 +8450,8 @@ PezAI_SpawnProtBlink()
         self show();
 }
 
-// true si self (la victima) esta protegido frente a este tipo de dano.
-PezAI_SpawnProtBlocks(sMeansOfDeath)
+// true si el jugador o bot tiene proteccion de aparicion activa en este momento.
+PezAI_IsSpawnProtected()
 {
     if(!isDefined(self.pezSpawnProtUntil) || self.pezSpawnProtUntil <= 0)
         return false;
@@ -8466,6 +8461,92 @@ PezAI_SpawnProtBlocks(sMeansOfDeath)
         self.pezSpawnProtUntil = 0;
         return false;
     }
+
+    return true;
+}
+
+// Impide que un jugador humano lance granadas (frag, flash, humo, aturdidora)
+// mientras dura su proteccion de aparicion, vaciando temporalmente su municion
+// de granadas y restaurandola al terminar la proteccion.
+PezAI_SpawnProtBlockGrenades()
+{
+    self endon("disconnect");
+    self notify("pez_spawnprot_grenades_end");
+    self endon("pez_spawnprot_grenades_end");
+
+    if(!IsHumanPlayer(self))
+        return;
+
+    wait 0.05;
+
+    savedWeapons = [];
+    savedClip = [];
+    savedStock = [];
+
+    while(isDefined(self.pezSpawnProtUntil) && gettime() < self.pezSpawnProtUntil && isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self))
+    {
+        weapons = self getWeaponsList();
+        for(i = 0; i < weapons.size; i++)
+        {
+            w = weapons[i];
+            if(w == "frag_grenade_mp" || w == "flash_grenade_mp" || w == "smoke_grenade_mp" || w == "concussion_grenade_mp" || isSubStr(w, "grenade_mp"))
+            {
+                clip = self getWeaponAmmoClip(w);
+                stock = self getWeaponAmmoStock(w);
+
+                if(clip > 0 || stock > 0)
+                {
+                    idx = -1;
+                    for(j = 0; j < savedWeapons.size; j++)
+                    {
+                        if(savedWeapons[j] == w)
+                        {
+                            idx = j;
+                            break;
+                        }
+                    }
+
+                    if(idx == -1)
+                    {
+                        idx = savedWeapons.size;
+                        savedWeapons[idx] = w;
+                        savedClip[idx] = clip;
+                        savedStock[idx] = stock;
+                    }
+                    else
+                    {
+                        savedClip[idx] += clip;
+                        savedStock[idx] += stock;
+                    }
+
+                    self setWeaponAmmoClip(w, 0);
+                    self setWeaponAmmoStock(w, 0);
+                }
+            }
+        }
+
+        wait 0.05;
+    }
+
+    if(isDefined(self) && isPlayer(self) && isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self))
+    {
+        for(i = 0; i < savedWeapons.size; i++)
+        {
+            w = savedWeapons[i];
+            if(self hasWeapon(w))
+            {
+                self setWeaponAmmoClip(w, savedClip[i]);
+                self setWeaponAmmoStock(w, savedStock[i]);
+            }
+        }
+    }
+}
+
+// true si self (la victima) esta protegido frente a este tipo de dano.
+PezAI_SpawnProtBlocks(sMeansOfDeath)
+{
+    if(!self PezAI_IsSpawnProtected())
+        return false;
 
     // el suicidio y las zonas de muerte del mapa siempre deben matar
     if(isDefined(sMeansOfDeath) && (sMeansOfDeath == "MOD_SUICIDE" || sMeansOfDeath == "MOD_TRIGGER_HURT"))
