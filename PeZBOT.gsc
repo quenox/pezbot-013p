@@ -25,6 +25,14 @@
 //   svr_pezbots_retreat   1     los bots heridos se esconden a curarse (0 = desactivado)
 //   svr_pezbots_spawnprotect      3  segundos de proteccion al reaparecer (0 = desactivada)
 //   svr_pezbots_spawnprotect_bots 1  los bots tambien la reciben (0 = solo jugadores humanos)
+//
+// Detector de campers by KenoLiebre (solo humanos SIN francotirador; ver PezCamp_Init):
+//   svr_pezbots_camp          1    1 = activo, 0 = desactivado
+//   svr_pezbots_camp_time     20   segundos en la misma zona antes del aviso troll
+//   svr_pezbots_camp_warn     10   segundos que tiene para moverse antes de quitarle todas las armas
+//   svr_pezbots_camp_radius   300  radio (unidades) de la "misma zona"
+//   svr_pezbots_camp_gametypes     vacio = todos los modos; o una lista, ej: "war dm"
+//
 // La dificultad sigue controlandose con svr_pezbots_skill (0.0 - 1.0): ahora tambien
 // afecta al tiempo de reaccion, la velocidad de giro, la anticipacion y la dispersion.
 //
@@ -62,6 +70,10 @@ init()
 	if (getdvar("svr_pezbots_retreat") == "")          setdvar("svr_pezbots_retreat", 1);
 	if (getdvar("svr_pezbots_spawnprotect") == "")      setdvar("svr_pezbots_spawnprotect", 3);
 	if (getdvar("svr_pezbots_spawnprotect_bots") == "") setdvar("svr_pezbots_spawnprotect_bots", 0);
+	if (getdvar("svr_pezbots_camp") == "")              setdvar("svr_pezbots_camp", 1);
+	if (getdvar("svr_pezbots_camp_time") == "")         setdvar("svr_pezbots_camp_time", 20);
+	if (getdvar("svr_pezbots_camp_warn") == "")         setdvar("svr_pezbots_camp_warn", 10);
+	if (getdvar("svr_pezbots_camp_radius") == "")       setdvar("svr_pezbots_camp_radius", 300);
 	
 	level.maxroundCount = getdvarint("svr_pezbots_roundCount", 2, 0, 32, "int");
 	level.roundCount = getdvarint("tdm_roundCount", 0, 0, 32, "int");
@@ -143,6 +155,10 @@ init()
     level.pezSpawnProtLabel = &"Protegido por KenoConejo: ";
     precacheString(level.pezSpawnProtLabel);
     thread PezAI_SpawnProtInit();
+
+    // detector de campers para humanos sin francotirador (ver PezCamp_Init)
+    PezCamp_Precache();
+    thread PezCamp_Init();
 
 }
 
@@ -6376,6 +6392,36 @@ PezAI_RefreshConfig()
         spawnProt = 0.0;
     level.pezSpawnProtMs = int(spawnProt * 1000.0);
     level.pezSpawnProtBots = (getdvarInt("svr_pezbots_spawnprotect_bots") != 0);
+
+    // detector de campers (ver PezCamp_Init)
+    level.pezCampOn = (getdvarInt("svr_pezbots_camp") != 0);
+
+    // en modo dev (edicion de waypoints) el editor se queda quieto a proposito
+    if(isDefined(level.pezDevMode) && level.pezDevMode)
+        level.pezCampOn = false;
+
+    // svr_pezbots_camp_gametypes: vacio o "all" = todos los modos; si no, lista separada por espacios
+    campModes = toLower(getdvar("svr_pezbots_camp_gametypes"));
+    if(campModes != "" && campModes != "all")
+    {
+        if(!isSubStr(" " + campModes + " ", " " + toLower(getdvar("g_gametype")) + " "))
+            level.pezCampOn = false;
+    }
+
+    campTime = getdvarFloat("svr_pezbots_camp_time");
+    if(campTime < 5.0)
+        campTime = 5.0;
+    level.pezCampMs = int(campTime * 1000.0);
+
+    campWarn = getdvarFloat("svr_pezbots_camp_warn");
+    if(campWarn < 3.0)
+        campWarn = 3.0;
+    level.pezCampWarnMs = int(campWarn * 1000.0);
+
+    campRadius = getdvarFloat("svr_pezbots_camp_radius");
+    if(campRadius < 50.0)
+        campRadius = 50.0;
+    level.pezCampRadiusSq = campRadius * campRadius;
 }
 
 PezAI_ConfigWatcher()
@@ -8553,4 +8599,337 @@ PezAI_SpawnProtBlocks(sMeansOfDeath)
         return false;
 
     return true;
+}
+
+
+/*
+===============================================================================
+ DETECTOR DE CAMPERS (anti-camper troll)  -  by KenoLiebre
+
+ Proposito:
+   Detectar a los jugadores HUMANOS que se quedan demasiado tiempo en la misma
+   zona y trolearlos: primero reciben un aviso con humor y una cuenta atras
+   para que se muevan; si no lo hacen, pierden TODAS sus armas hasta que
+   mueran y reaparezcan.
+
+ Quien esta vigilado:
+   - Solo jugadores humanos (los bots nunca).
+   - Solo humanos SIN francotirador: quien lleva un sniper en su clase (o lo
+     recoge del suelo) puede campear tranquilo. Se reutilizan IsHumanPlayer()
+     y HasHumanSniperInInventory() del bloque de snipers, sin tocarlos.
+
+ Funcionamiento (un hilo por jugador y por vida: PezCamp_Life):
+   1. Cada 0.25s se compara la posicion del jugador con una zona de
+      referencia de radio svr_pezbots_camp_radius.
+   2. Si sale de esa zona, la referencia se mueve a su nueva posicion y el
+      reloj vuelve a cero. Si se queda dentro svr_pezbots_camp_time segundos,
+      se le considera camper.
+   3. AVISO: en su HUD aparece la firma del programador, un mensaje troll al
+      azar y una cuenta atras de svr_pezbots_camp_warn segundos (el contador
+      parpadea y pita en los ultimos 3).
+        - Si sale de la zona antes de llegar a 0, el aviso se cancela.
+        - Si no, se le quitan TODAS las armas (takeAllWeapons) y se anuncia
+          a todo el servidor. Si recoge un arma del suelo, se la vuelven a
+          quitar. Recupera su equipo al reaparecer (nueva vida).
+
+ El tiempo NO corre (la zona se reinicia) durante el prematch, mientras
+ planta o desactiva la bomba, mientras lleva un francotirador, si el detector
+ esta apagado y en modo dev (edicion de waypoints).
+
+ Dvars (se pueden cambiar en caliente: PezAI_ConfigWatcher los relee cada 1s):
+   svr_pezbots_camp            1    1 = activo, 0 = desactivado
+   svr_pezbots_camp_time       20   segundos en la misma zona antes del aviso
+   svr_pezbots_camp_warn       10   segundos para moverse antes de desarmarlo
+   svr_pezbots_camp_radius     300  radio (unidades) de la "misma zona"
+   svr_pezbots_camp_gametypes       vacio = todos los modos; o lista, ej: "war dm"
+
+ Nota: los textos van sin tildes ni enie a proposito (el archivo es ASCII puro
+ y CoD4 muestra mal los caracteres UTF-8 de los scripts).
+===============================================================================
+*/
+
+// Textos del HUD. Deben precachearse al cargar el mapa (se llama desde init()).
+// Se usan referencias localizadas (&"...") + setText para no gastar
+// config-strings en tiempo de ejecucion.
+PezCamp_Precache()
+{
+    level.pezCampHeader = &"-- Detector de Campers by KenoLiebre --";
+    level.pezCampTimerLabel = &"Muevete o te dejo sin armas en: ";
+
+    level.pezCampMsgs = [];
+    level.pezCampMsgs[0] = &"Echaste raices? Aqui no se cultivan tomates!";
+    level.pezCampMsgs[1] = &"Tanto quieto y el mapa ya te cobra alquiler!";
+    level.pezCampMsgs[2] = &"Esperas el bus? Aqui no pasa ninguno!";
+    level.pezCampMsgs[3] = &"Eres la estatua mas realista del servidor!";
+    level.pezCampMsgs[4] = &"Detectada planta de interior: a caminar!";
+    level.pezCampMsgs[5] = &"Hasta los arbustos se mueven mas que tu!";
+    level.pezCampMsgs[6] = &"Campear es de tortugas. Saca las patitas!";
+
+    precacheString(level.pezCampHeader);
+    precacheString(level.pezCampTimerLabel);
+
+    for(i = 0; i < level.pezCampMsgs.size; i++)
+        precacheString(level.pezCampMsgs[i]);
+}
+
+// Engancha a todos los jugadores: los que ya estaban y los que se conecten
+// despues (los bots tambien disparan "connected"; se descartan en PezCamp_Life).
+PezCamp_Init()
+{
+    players = getentarray("player", "classname");
+    for(i = 0; i < players.size; i++)
+        players[i] thread PezCamp_Watch();
+
+    for(;;)
+    {
+        level waittill("connected", player);
+        player thread PezCamp_Watch();
+    }
+}
+
+// Un vigilante por jugador: arranca un hilo nuevo en cada reaparicion.
+PezCamp_Watch()
+{
+    self endon("disconnect");
+
+    // evita duplicar el vigilante si el jugador se detecta por las dos vias
+    if(isDefined(self.pezCampWatching))
+        return;
+    self.pezCampWatching = true;
+
+    // por si el script arranca con el jugador ya en juego
+    if(isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self))
+        self thread PezCamp_Life();
+
+    for(;;)
+    {
+        self waittill("spawned_player");
+        self thread PezCamp_Life();
+    }
+}
+
+// Vigila una vida del jugador. Termina al morir, al acabar la partida,
+// al castigarlo o cuando aparece una vida nueva (pez_camp_end).
+PezCamp_Life()
+{
+    self endon("disconnect");
+    self notify("pez_camp_end");
+    self endon("pez_camp_end");
+
+    // por si quedo un aviso colgado de la vida anterior
+    self PezCamp_ClearHud();
+
+    // el flag de bot se pone despues del "connected", por eso se comprueba aqui
+    if(!IsHumanPlayer(self))
+        return;
+
+    anchor = undefined;     // centro de la zona actual
+    anchorTime = 0;         // desde cuando esta en esa zona
+    warnUntil = 0;          // 0 = sin aviso; si no, momento en que se le desarma
+    lastBeep = -1;
+    pulse = false;
+
+    for(;;)
+    {
+        wait 0.25;
+
+        if(!isDefined(self.sessionstate) || self.sessionstate != "playing" || !isAlive(self))
+            break;
+
+        if(isDefined(level.gameEnded) && level.gameEnded)
+            break;
+
+        // detector apagado, prematch o jugador exento: no se cuenta nada
+        if(!isDefined(level.pezCampOn) || !level.pezCampOn || (isDefined(level.inPrematchPeriod) && level.inPrematchPeriod) || self PezCamp_IsExempt())
+        {
+            if(warnUntil > 0)
+                self PezCamp_ClearHud();
+
+            anchor = undefined;
+            warnUntil = 0;
+            continue;
+        }
+
+        now = gettime();
+        pos = self.origin;
+
+        // primera lectura o salio de la zona: nueva zona y el reloj vuelve a cero
+        if(!isDefined(anchor) || distanceSquared(pos, anchor) > level.pezCampRadiusSq)
+        {
+            if(warnUntil > 0)
+            {
+                self PezCamp_ClearHud();
+                self iPrintLn("^2Asi me gusta, a moverse! ^7Aviso cancelado.");
+            }
+
+            anchor = pos;
+            anchorTime = now;
+            warnUntil = 0;
+            continue;
+        }
+
+        // sigue en la misma zona pero todavia no es camper
+        if(warnUntil == 0)
+        {
+            if(now - anchorTime >= level.pezCampMs)
+            {
+                warnUntil = now + level.pezCampWarnMs;
+                lastBeep = -1;
+                self PezCamp_ShowHud(level.pezCampWarnMs);
+                self playLocalSound("MP_hit_alert");
+            }
+
+            continue;
+        }
+
+        // se acabo el tiempo para moverse: castigo
+        if(now >= warnUntil)
+        {
+            self PezCamp_Punish();
+            break;
+        }
+
+        // aviso en curso: parpadeo del contador y un pitido a 3, 2 y 1 segundos del final
+        remaining = warnUntil - now;
+        urgent = (remaining <= 3000);
+
+        pulse = !pulse;
+        self PezCamp_HudPulse(pulse, urgent);
+
+        if(urgent)
+        {
+            // segundos que faltan redondeados hacia arriba (3000ms -> 3, 2999ms -> 3, 2000ms -> 2...)
+            sec = int((remaining + 999) / 1000.0);
+            if(sec != lastBeep)
+            {
+                lastBeep = sec;
+                self playLocalSound("MP_hit_alert");
+            }
+        }
+    }
+
+    self PezCamp_ClearHud();
+}
+
+// true si este jugador no debe contar como camper en este momento.
+PezCamp_IsExempt()
+{
+    // los humanos con francotirador en su equipo pueden campear
+    if(HasHumanSniperInInventory(self))
+        return true;
+
+    // plantando o desactivando la bomba (Buscar y Destruir / Sabotaje)
+    if(isDefined(self.isPlanting) && self.isPlanting)
+        return true;
+
+    if(isDefined(self.isDefusing) && self.isDefusing)
+        return true;
+
+    return false;
+}
+
+// Castigo: le quita todas las armas y lo anuncia a todo el servidor.
+// Se queda aqui (vigilando que siga sin armas) hasta que el jugador muera o
+// termine la partida; al reaparecer recibe su equipo normal.
+PezCamp_Punish()
+{
+    self PezCamp_ClearHud();
+    self takeAllWeapons();
+
+    iprintln("^3" + self.name + " ^7fue desarmado por campear! ^3(Anti-Camper by KenoLiebre)");
+    self iPrintLnBold("^1Te quedaste sin armas por campear! ^7- ^3KenoLiebre");
+
+    for(;;)
+    {
+        wait 0.25;
+
+        if(!isDefined(self.sessionstate) || self.sessionstate != "playing" || !isAlive(self))
+            break;
+
+        if(isDefined(level.gameEnded) && level.gameEnded)
+            break;
+
+        // si recoge un arma del suelo, se la quitan otra vez
+        weapons = self getWeaponsList();
+        if(isDefined(weapons) && weapons.size > 0)
+            self takeAllWeapons();
+    }
+}
+
+// Crea las tres lineas del aviso: firma del programador, mensaje troll al azar
+// y cuenta atras. Se guardan en self.pezCampHud para poder destruirlas luego.
+PezCamp_ShowHud(warnMs)
+{
+    self PezCamp_ClearHud();
+
+    hud = [];
+
+    // linea 1: firma del programador
+    hud[0] = self PezCamp_NewHudLine(-112, 1.1, (1.0, 0.5, 0.1));
+    hud[0] setText(level.pezCampHeader);
+
+    // linea 2: mensaje troll al azar
+    hud[1] = self PezCamp_NewHudLine(-92, 1.5, (1.0, 0.95, 0.3));
+    hud[1] setText(level.pezCampMsgs[randomInt(level.pezCampMsgs.size)]);
+
+    // linea 3: cuenta atras (el texto fijo va en la label, igual que la proteccion de aparicion)
+    hud[2] = self PezCamp_NewHudLine(-66, 1.7, (1.0, 0.45, 0.1));
+    hud[2].label = level.pezCampTimerLabel;
+    hud[2] setTenthsTimer(warnMs / 1000.0);
+
+    self.pezCampHud = hud;
+}
+
+// Una linea de texto centrada en pantalla, por encima de la mira.
+PezCamp_NewHudLine(lineY, lineScale, lineColor)
+{
+    hud = newClientHudElem(self);
+    hud.horzAlign = "center";
+    hud.vertAlign = "middle";
+    hud.alignX = "center";
+    hud.alignY = "middle";
+    hud.x = 0;
+    hud.y = lineY;
+    hud.font = "objective";
+    hud.fontScale = lineScale;
+    hud.color = lineColor;
+    hud.alpha = 1.0;
+    hud.hideWhenInMenu = true;
+
+    return hud;
+}
+
+// Parpadeo del contador; en los ultimos segundos se pone rojo.
+PezCamp_HudPulse(on, urgent)
+{
+    if(!isDefined(self.pezCampHud))
+        return;
+
+    timerHud = self.pezCampHud[2];
+    if(!isDefined(timerHud))
+        return;
+
+    if(on)
+        timerHud.alpha = 1.0;
+    else
+        timerHud.alpha = 0.45;
+
+    if(urgent)
+        timerHud.color = (1.0, 0.1, 0.1);
+}
+
+// Destruye el aviso si existe (se puede llamar siempre sin comprobar nada).
+PezCamp_ClearHud()
+{
+    if(!isDefined(self.pezCampHud))
+        return;
+
+    for(i = 0; i < self.pezCampHud.size; i++)
+    {
+        h = self.pezCampHud[i];
+        if(isDefined(h))
+            h destroy();
+    }
+
+    self.pezCampHud = undefined;
 }
