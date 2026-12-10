@@ -25,12 +25,12 @@ init()
 	if (getdvar("svr_pezbots_smart") == "")            setdvar("svr_pezbots_smart", 1);
 	if (getdvar("svr_pezbots_awareness") == "")        setdvar("svr_pezbots_awareness", 2000);
 	if (getdvar("svr_pezbots_retreat") == "")          setdvar("svr_pezbots_retreat", 1);
-	if (getdvar("svr_pezbots_spawnprotect") == "")      setdvar("svr_pezbots_spawnprotect", 3);
+	if (getdvar("svr_pezbots_spawnprotect") == "")      setdvar("svr_pezbots_spawnprotect", 5);
 	if (getdvar("svr_pezbots_spawnprotect_bots") == "") setdvar("svr_pezbots_spawnprotect_bots", 0);
 	if (getdvar("svr_pezbots_camp") == "")              setdvar("svr_pezbots_camp", 1);
-	if (getdvar("svr_pezbots_camp_time") == "")         setdvar("svr_pezbots_camp_time", 15);
+	if (getdvar("svr_pezbots_camp_time") == "")         setdvar("svr_pezbots_camp_time", 20);
 	if (getdvar("svr_pezbots_camp_warn") == "")         setdvar("svr_pezbots_camp_warn", 10);
-	if (getdvar("svr_pezbots_camp_radius") == "")       setdvar("svr_pezbots_camp_radius", 300);
+	if (getdvar("svr_pezbots_camp_radius") == "")       setdvar("svr_pezbots_camp_radius", 400);
 	
 	level.maxroundCount = getdvarint("svr_pezbots_roundCount", 2, 0, 32, "int");
 	level.roundCount = getdvarint("tdm_roundCount", 0, 0, 32, "int");
@@ -8411,8 +8411,17 @@ PezAI_SpawnProtHud()
 
     self.pezSpawnProtHudTimer = timerHud;
 
+    lastTick = -1;
     while(isDefined(self.pezSpawnProtUntil) && gettime() < self.pezSpawnProtUntil && isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self))
+    {
+        sec = int(((self.pezSpawnProtUntil - gettime()) + 999) / 1000.0);
+        if(sec != lastTick && sec > 0)
+        {
+            lastTick = sec;
+            self playLocalSound("MP_hit_alert");
+        }
         wait 0.1;
+    }
 
     if(isDefined(timerHud))
         timerHud destroy();
@@ -8785,6 +8794,8 @@ PezCamp_Punish()
     iprintln("^3" + self.name + " ^7fue desarmado por campear! ^3(Anti-Camper by KenoLiebre)");
     self iPrintLnBold("^1Te quedaste sin armas por campear! ^7- ^3KenoLiebre");
 
+    nextBeep = 0;
+
     for(;;)
     {
         wait 0.25;
@@ -8799,6 +8810,20 @@ PezCamp_Punish()
         weapons = self getWeaponsList();
         if(isDefined(weapons) && weapons.size > 0)
             self takeAllWeapons();
+
+        // emite un sonido 3D cada 1.5 segundos para que otros humanos lo ubiquen
+        now = gettime();
+        if(now >= nextBeep)
+        {
+            nextBeep = now + 1500;
+            players = getentarray("player", "classname");
+            for(i = 0; i < players.size; i++)
+            {
+                p = players[i];
+                if(isDefined(p) && p != self && IsHumanPlayer(p))
+                    self playSoundToPlayer("ui_mp_suitcasebomb_timer", p);
+            }
+        }
     }
 }
 
