@@ -1,52 +1,8 @@
-//////////////////////////////////////////////////////////////////////////////////////////
-// PeZBOT 013p - IA mejorada + optimizacion de CPU (sobre 012p / Revival)
-//
-// Cambios principales (todo lo nuevo esta en funciones PezAI_*):
-//  * IA: objetivo por amenaza (prefiere al enemigo que realmente ve o que le dispara),
-//        tiempo de reaccion humano, giro/apuntado progresivo con anticipacion, dispersion
-//        segun distancia y primeros 0.8s de contacto, sin "vision a traves de paredes"
-//        (apunta al ultimo punto visto), memoria corta, avisos al equipo, busqueda de
-//        enemigos con incertidumbre y radio de conocimiento, retirada para curarse,
-//        reparto de bots entre banderas en dominacion y reinicio del estado al reaparecer.
-//  * CPU: dvars en cache, lista compartida de jugadores, cache de vision, rejilla espacial
-//        para GetNearestStaticWaypoint, A* sin structs y con reutilizacion de la ruta en los
-//        nodos de pasillo, SetAnim/ShootWeapon sin llamadas nativas redundantes,
-//        separacion/ClampToGround/humo/trafico con menos trabajo, hilos de bots muertos
-//        en reposo y trabajo pesado escalonado en el tiempo.
-//  * Las ventajas de los francotiradores humanos NO se han quitado: las 13 funciones del bloque
-//        de snipers (HookSniperDamage, SniperCallback_PlayerDamage, MonitorHumanSnipers...)
-//        son identicas byte a byte, y la regla de "obviedad" de IsBeingObvious (un objetivo
-//        quieto a mas de 1600 unidades no es visto) da exactamente el mismo resultado:
-//        solo se comparan distancias al cuadrado.
-//
-// Nuevos dvars:
-//   svr_pezbots_smart     1     IA mejorada (0 = comportamiento 012p + optimizaciones)
-//   svr_pezbots_awareness 2000  radio de conocimiento en TDM/FFA (0 = sin limite, como 012p)
-//   svr_pezbots_retreat   1     los bots heridos se esconden a curarse (0 = desactivado)
-//   svr_pezbots_spawnprotect      3  segundos de proteccion al reaparecer (0 = desactivada)
-//   svr_pezbots_spawnprotect_bots 1  los bots tambien la reciben (0 = solo jugadores humanos)
-//
-// Detector de campers by KenoLiebre (solo humanos SIN francotirador; ver PezCamp_Init):
-//   svr_pezbots_camp          1    1 = activo, 0 = desactivado
-//   svr_pezbots_camp_time     20   segundos en la misma zona antes del aviso troll
-//   svr_pezbots_camp_warn     10   segundos que tiene para moverse antes de quitarle todas las armas
-//   svr_pezbots_camp_radius   300  radio (unidades) de la "misma zona"
-//   svr_pezbots_camp_gametypes     vacio = todos los modos; o una lista, ej: "war dm"
-//
-// La dificultad sigue controlandose con svr_pezbots_skill (0.0 - 1.0): ahora tambien
-// afecta al tiempo de reaccion, la velocidad de giro, la anticipacion y la dispersion.
-//
-// Uso del helicoptero desactivado tanto para humanos como para bots.
-//
-//////////////////////////////////////////////////////////////////////////////////////////
-/////////////////////////////////////////////////////////////
-// PeZBOT, version: 012p
-// Author: s/Hylton
-//
-// Based on PeZBOT 011p
-// Original Author: PEZZALUCIFER
-// Original Team: Lord_Gannondorf
-/////////////////////////////////////////////////////////////
+// PeZBOT 013p - IA mejorada + optimizacion de CPU (sobre 012p / Revival; autores: s/Hylton, PEZZALUCIFER, Lord_Gannondorf)
+// IA (PezAI_*): amenaza/visibilidad, reaccion humana, giro anticipado, dispersion dinamica, memoria corta al ultimo punto visto, avisos al equipo, retirada a curarse, reparto en dominacion y reset al reaparecer.
+// CPU: cache de dvars/jugadores/vision, rejilla espacial, A* sin structs con reutilizacion en pasillos, menos llamadas nativas y trabajo escalonado. Snipers e IsBeingObvious intactos; helicoptero desactivado.
+// Dvars 013p: svr_pezbots_smart (x), svr_pezbots_awareness (x u), svr_pezbots_retreat (x), svr_pezbots_spawnprotect (x s), svr_pezbots_spawnprotect_bots (x), svr_pezbots_skill (x).
+// Campers (PezCamp_Init, KenoLiebre): svr_pezbots_camp (x), _time (x s), _warn (x s), _radius (x u), _gametypes (lista o vacio).
 
 init()
 {
@@ -56,6 +12,7 @@ init()
 	if (getdvar("svr_pezbots_dewards") == "")			setdvar("svr_pezbots_dewards", 0);
 	if (getdvar("svr_pezbots_drawdebug") == "")		setdvar("svr_pezbots_drawdebug", 0);
 	if (getdvar("svr_pezbots_skill") == "")			setdvar("svr_pezbots_skill", 1.0);
+	if (getdvar("svr_pezbots_botdmg_scale") == "")	setdvar("svr_pezbots_botdmg_scale", 1.3);
 	if (getdvar("svr_pezbots_mode") == "")				setdvar("svr_pezbots_mode", "normal");
 	if (getdvar("svr_pezbots_WPDrawRange") == "")		setdvar("svr_pezbots_WPDrawRange", 1000);
 	if (getdvar("svr_pezbots_XPCheat") == "")			setdvar("svr_pezbots_XPCheat", 0);
@@ -71,7 +28,7 @@ init()
 	if (getdvar("svr_pezbots_spawnprotect") == "")      setdvar("svr_pezbots_spawnprotect", 3);
 	if (getdvar("svr_pezbots_spawnprotect_bots") == "") setdvar("svr_pezbots_spawnprotect_bots", 0);
 	if (getdvar("svr_pezbots_camp") == "")              setdvar("svr_pezbots_camp", 1);
-	if (getdvar("svr_pezbots_camp_time") == "")         setdvar("svr_pezbots_camp_time", 20);
+	if (getdvar("svr_pezbots_camp_time") == "")         setdvar("svr_pezbots_camp_time", 15);
 	if (getdvar("svr_pezbots_camp_warn") == "")         setdvar("svr_pezbots_camp_warn", 10);
 	if (getdvar("svr_pezbots_camp_radius") == "")       setdvar("svr_pezbots_camp_radius", 300);
 	
@@ -79,7 +36,7 @@ init()
 	level.roundCount = getdvarint("tdm_roundCount", 0, 0, 32, "int");
 	level.botbattlechatter = getdvarint("svr_pezbots_chatter", 1, 0, 1, "int");
 
-	// 013p: configuracion en cache, lista compartida de jugadores y datos de IA
+	// 013p: cache de configuracion, jugadores y estado de IA
 	level.pezIsDM = (getdvar("g_gametype") == "dm");
 	level.pezDevMode = (getdvar("svr_pezbots_mode") == "dev");
 	level.pezSightPos = [];
@@ -162,9 +119,6 @@ init()
 
 }
 
-////////////////////////////////////////////////////////////
-// 
-////////////////////////////////////////////////////////////
 waitPlayer()
 {
 	while(1)
@@ -186,9 +140,6 @@ waitPlayer()
 	}
 }
 
-////////////////////////////////////////////////////////////
-// 
-////////////////////////////////////////////////////////////
 InitWaypoints()
 {
 	self endon("disconnect");
@@ -213,10 +164,8 @@ InitWaypoints()
 	} 
 }
 
-/////////////////////////////////////////////////////////////
 // monitors player movement for "Obvious" sentient behaviours
 // also checks for buggy bots and kills them
-/////////////////////////////////////////////////////////////
 MonitorPlayerMovement()
 {
 	while(1)
@@ -277,9 +226,7 @@ MonitorPlayerMovement()
     }
 }
 
-/////////////////////////////////////////
 // can we debugdraw???
-////////////////////////////////////////
 CanDebugDraw()
 {
     // 013p: valor en cache (PezAI_ConfigWatcher lo refresca una vez por segundo).
@@ -293,9 +240,6 @@ CanDebugDraw()
         return false;
 }
 
-////////////////////////////////////////////////////////////
-// 
-///////////////////////////////////////////////////////////
 PreCache()
 {
     precacheItem("ak47_mp_pezbot_stand_walk");
@@ -319,9 +263,6 @@ PreCache()
 	precacheMenu("restart_server");
 }
 
-////////////////////////////////////////////////////////////
-//
-////////////////////////////////////////////////////////////
 endMap()
 {
 	map = getDvar("mapname");
@@ -330,9 +271,6 @@ endMap()
 	loadMap(map, type);
 }
 
-////////////////////////////////////////////////////////////
-//
-////////////////////////////////////////////////////////////
 loadMap(map, type)
 {
     players = level.players;
@@ -367,9 +305,6 @@ loadMap(map, type)
 	    exitLevel(false);    
 }
 
-////////////////////////////////////////////////////////////
-//
-////////////////////////////////////////////////////////////
 AddTargetable(name)
 {
     i = self.targetables.size;
@@ -378,9 +313,7 @@ AddTargetable(name)
     self.targetables[i] linkto(self, name, (0,0,0), (0,0,0));
 }
 
-////////////////////////////////////////////////////////////
 // initialises target positions on bot
-////////////////////////////////////////////////////////////
 InitTargetables()
 {
     if(isdefined(self.bIsBot))
@@ -402,18 +335,13 @@ InitTargetables()
 	if (getdvar("svr_pezbots_mode") != "normal") self thread Developer();
 }
 
-////////////////////////////////////////////////////////////
-// 
-////////////////////////////////////////////////////////////
 Developer()
 {
    wait 10;
    setdvar("developer_script", 0);
 }
 
-////////////////////////////////////////////////////////////
 // Destroys target positions on bot
-////////////////////////////////////////////////////////////
 DeinitTargetables()
 {
 	if(isdefined(self.targetables))
@@ -427,9 +355,7 @@ DeinitTargetables()
 	}	
 }
 
-////////////////////////////////////////////////////////////
 // gets a target position
-////////////////////////////////////////////////////////////
 GetTargetablePos()
 {
     if(isdefined(self.targetables))
@@ -440,9 +366,7 @@ GetTargetablePos()
     return self GetEye(); 
 }
 
-////////////////////////////////////////////////////////////
 // resets a bot
-////////////////////////////////////////////////////////////
 BotSuicide(location)
 {
     self notify("BotSuicide");
@@ -482,9 +406,7 @@ BotSuicide(location)
 	self Suicide();
 }
 
-////////////////////////////////////////////////////////////
 // resets a bot
-////////////////////////////////////////////////////////////
 BotReset()
 {
     self notify("BotReset");
@@ -524,9 +446,7 @@ BotReset()
     self SetAnim(self.weaponPrefix, self.stance, "walk");
 }
 
-////////////////////////////////////////////////////////////
 // called when bot connects, restarts threads if they were stopped by disconnect
-////////////////////////////////////////////////////////////
 Connected()
 {
     println("connected called on bot");
@@ -544,17 +464,13 @@ Connected()
     }
 }
 
-////////////////////////////////////////////////////////////
 // called when bot disconnects
-////////////////////////////////////////////////////////////
 Disconnected()
 {
 
 }
 
-////////////////////////////////////////////////////////////
 // kicks all bots
-///////////////////////////////////////////////////////////
 KickAllBots()
 {
 	if(getdvar("svr_pezbots_botKickCount") != "")
@@ -594,9 +510,7 @@ KickAllBots()
     setDvar("svr_pezbots_botKickProcess", 1);
 }
 
-////////////////////////////////////////////////////////////
 // kicks all bots
-///////////////////////////////////////////////////////////
 KickAllAxisBots()
 {
 	if(getdvar("svr_pezbots_botKickCount_axis") != "")
@@ -636,9 +550,7 @@ KickAllAxisBots()
     setDvar("svr_pezbots_botKickProcess", 1);
 }
 
-////////////////////////////////////////////////////////////
 // kicks all bots
-///////////////////////////////////////////////////////////
 KickAllAlliesBots()
 {
 	if(getdvar("svr_pezbots_botKickCount_allies") != "")
@@ -678,9 +590,6 @@ KickAllAlliesBots()
     setDvar("svr_pezbots_botKickProcess", 1);
 }
 
-////////////////////////////////////////////////////////////
-// 
-///////////////////////////////////////////////////////////
 PrintPlayerPos()
 {
     while(1)
@@ -699,9 +608,7 @@ PrintPlayerPos()
     }
 }
 
-////////////////////////////////////////////////////////////
 // returns one of the buttons pressed
-////////////////////////////////////////////////////////////
 GetButtonPressed()
 {
     if(isDefined(self))
@@ -740,9 +647,7 @@ GetButtonPressed()
     return "none";
 }
 
-////////////////////////////////////////////////////////////
-// Start in dev mode 
-///////////////////////////////////////////////////////////
+// Start in dev mode
 StartDev()
 {
 	wait 5;
@@ -957,9 +862,7 @@ StartDev()
     }
 }
 
-////////////////////////////////////////////////////////////
 // Add Hud Text
-////////////////////////////////////////////////////////////
 AutoNotify()
 {
     level.plr.autonotify = newClientHudElem(level.plr);
@@ -976,9 +879,7 @@ AutoNotify()
 	level.plr.autonotify setText(&"DEBUG_AUTO_ON");
 }
 
-////////////////////////////////////////////////////////////
 // returns an index to the nearest spawnpoint
-////////////////////////////////////////////////////////////
 GetNearestSpawnpoint(pos)
 {
     if(!isDefined(level.spawnpoints))
@@ -1002,9 +903,7 @@ GetNearestSpawnpoint(pos)
     return Spawnpoint;
 }
 
-////////////////////////////////////////////////////////////
 // Changes waypoint type
-////////////////////////////////////////////////////////////
 ChangeWaypointType(pos)
 {
     if((gettime()-level.changeSpamTimer) < 1000)
@@ -1048,9 +947,7 @@ ChangeWaypointType(pos)
     }
 }
    
-////////////////////////////////////////////////////////////
 // Adds a waypoint to the static waypoint list
-////////////////////////////////////////////////////////////
 AddWaypoint(pos)
 {
     for(i = 0; i < level.waypointCount; i++)
@@ -1073,9 +970,7 @@ AddWaypoint(pos)
     iprintln("Waypoint Added"); 
 }
 
-////////////////////////////////////////////////////////////
 // Adds a waypoint to the static waypoint list
-////////////////////////////////////////////////////////////
 AddAutoWaypoint(pos)
 {
     for(i = 0; i < level.spawnpoints.size; i++)
@@ -1113,9 +1008,7 @@ AddAutoWaypoint(pos)
     LinkAutoWaypoint(level.playerPos);
 }
 
-////////////////////////////////////////////////////////////
 // Adds a kill point to the killpoint list
-////////////////////////////////////////////////////////////
 AddKillpoint(pos)
 {
     if(!isdefined(level.killpointCount)) level.killpointCount = 0;
@@ -1142,9 +1035,7 @@ AddKillpoint(pos)
     iprintln(&"DEBUG_KILLPOINT_ADD");
 }
 
-////////////////////////////////////////////////////////////
 // Adds a climbing waypoint to the static waypoint list
-////////////////////////////////////////////////////////////
 AddClimbWaypoint(pos)
 {
     for(i = 0; i < level.waypointCount; i++)
@@ -1167,9 +1058,7 @@ AddClimbWaypoint(pos)
     iprintln("Climb Waypoint Added");
 }
 
-////////////////////////////////////////////////////////////
 // removes a waypoint from the static waypoint list
-////////////////////////////////////////////////////////////
 DeleteWaypoint(pos)
 {
     for(i = 0; i < level.waypointCount; i++)
@@ -1271,9 +1160,7 @@ DeleteWaypoint(pos)
 	}
 }
 
-////////////////////////////////////////////////////////////
 //Links one waypoint to another
-////////////////////////////////////////////////////////////
 LinkWaypoint(pos)
 {
     //dont spam linkage
@@ -1324,9 +1211,7 @@ LinkWaypoint(pos)
     }
 }
 
-////////////////////////////////////////////////////////////
 //Links one waypoint to another
-////////////////////////////////////////////////////////////
 LinkAutoWaypoint(pos)
 {
     //dont spam linkage
@@ -1377,9 +1262,7 @@ LinkAutoWaypoint(pos)
     }
 }
 
-////////////////////////////////////////////////////////////
 //Breaks the link between two waypoints
-////////////////////////////////////////////////////////////
 UnLinkWaypoint(pos)
 {
     //dont spam linkage
@@ -1454,9 +1337,7 @@ UnLinkWaypoint(pos)
     }
 }
 
-////////////////////////////////////////////////////////////
 // Saves waypoints out to a file
-////////////////////////////////////////////////////////////
 SaveStaticWaypoints()
 {
 	if((gettime()-level.saveSpamTimer) < 1500)
@@ -1611,9 +1492,7 @@ SaveStaticWaypoints()
 
 }
 
-////////////////////////////////////////////////////////////
 // Rank up
-///////////////////////////////////////////////////////////
 XPCheat()
 {
 	wait 5;
@@ -1625,7 +1504,6 @@ XPCheat()
 		wait 1;
 	}
 
-	
 	for(;;)
 	{
 	    level.players[0] thread maps\mp\gametypes\_rank::giveRankXP( "kill", 100 );
@@ -1658,9 +1536,7 @@ XPCheat()
     thread XPCheat();
 }
 
-////////////////////////////////////////////////////////////
 // start in normal mode
-///////////////////////////////////////////////////////////
 StartNormal()
 {
 	wait 5;
@@ -1674,10 +1550,7 @@ StartNormal()
 
 	testclients = getdvarInt("svr_pezbots");
 
-    // PeZBOT Revival 0.0.16:
-    // The Start New Server menu can request up to 30 bots. On a listen server,
-    // reserve slots already occupied by the host/players and clamp the initial
-    // bot spawn count to the actual free sv_maxclients capacity.
+    // Revival: reserva slots ocupados por jugadores y limita el spawn de bots a sv_maxclients.
     availableBotSlots = getdvarInt("sv_maxclients") - level.players.size;
     if(availableBotSlots < 0)
     {
@@ -1734,7 +1607,6 @@ StartNormal()
 		
 		testclients_allies = getdvarInt("svr_pezbots_allies");
 		
-		
 		for(i = 0; i < testclients_allies; i++)
 		{
 			ent[i] = addtestclient();
@@ -1761,9 +1633,6 @@ StartNormal()
 	thread StartNormal();
 }
 
-////////////////////////////////////////////////////////////
-// 
-///////////////////////////////////////////////////////////
 TestClient(team)
 {
 	self endon( "disconnect" );
@@ -1921,6 +1790,10 @@ if(getDvar("svr_pezbots_useperks") == "1")
         self setPerk("specialty_bulletpenetration");  // Deep Impact - 15%
 }
 
+// 013p: compensa la dispersion de cadera (hipfire) en skill medio/alto para acercarla al ADS humano
+if(getdvarFloat("svr_pezbots_skill") >= 0.5)
+    self setPerk("specialty_bulletaccuracy");
+
 	if (getdvar("svr_pezbots_playstyle") == "2")
 	{
 	    if(randomInt(3) != 0)
@@ -1946,9 +1819,7 @@ if(getDvar("svr_pezbots_useperks") == "1")
 	self thread PeZBOTMainLoop();	
 }
 
-////////////////////////////////////////////////////////////
 // picks a random actual weapon
-////////////////////////////////////////////////////////////
 PickRandomActualWeapon()
 {
     weaponCount = int(TableLookup("weapons/mp/PeZBOT_WeaponDefs.csv", 0, 0, 2));
@@ -1959,9 +1830,7 @@ PickRandomActualWeapon()
     self.maxEngageRange = int(TableLookup("weapons/mp/PeZBOT_WeaponDefs.csv", 0, randomWeapon, 2));
 }
 
-////////////////////////////////////////////////////////////
 // this spams weapon changes so they actually take effect.. sheesh!
-////////////////////////////////////////////////////////////
 AnimSpam()
 {
 /*	self endon("disconnect");
@@ -1986,11 +1855,9 @@ AnimSpam()
 */
 }
 
-////////////////////////////////////////////////////////////
 // weapon // current weapon
 // stance // stand, crouch, prone
 // movementType // idle, walk, run, back, left, right, fire
-///////////////////////////////////////////////////////////
 SetAnim(weapon, stance, movementType)
 {
 
@@ -2014,10 +1881,7 @@ SetAnim(weapon, stance, movementType)
         break;
     };
 
-    // 013p: si el arma de animacion ya esta en la mano no se vuelve a quitar/dar/cambiar.
-    // MonitorMovement llama a SetAnim cada 0.2s por bot y cada llamada hacia ~8 llamadas
-    // nativas. GetCurrentWeapon() hace que tras disparar o lanzar una granada (que cambian
-    // el arma) la animacion se restaure sola en la siguiente llamada.
+// 013p: omite reequipar si el arma ya esta en mano (SetAnim corre cada x s).
     if(isDefined(self.pers["weapon"]) && self.pers["weapon"] == newWeapon && self GetCurrentWeapon() == newWeapon)
     {
         return;
@@ -2047,50 +1911,42 @@ SetAnim(weapon, stance, movementType)
 	self switchtoweapon(self.pers["weapon"]);
 }
 
-////////////////////////////////////////////////////////////
-// 
-///////////////////////////////////////////////////////////
 VectorCross( v1, v2 )
 {
 	return ( v1[1]*v2[2] - v1[2]*v2[1], v1[2]*v2[0] - v1[0]*v2[2], v1[0]*v2[1] - v1[1]*v2[0] );
 }
 
-////////////////////////////////////////////////////////////
 // offsets the eye pos a bit higher
-///////////////////////////////////////////////////////////
 GetEyePos()
 {
-    return (self getEye() + (0,0,20));
+    return (self getEye() + (0,0,4));
 }
 
-////////////////////////////////////////////////////////////
 // IsFacingAtTarget
-///////////////////////////////////////////////////////////
 IsFacingAtTarget(target)
 {
     if(!isDefined(target))
     {
         return false;
     }
-  
-    dirToTarget = VectorNormalize(target.origin-self.origin);
-  
+
+    dirToTarget = VectorNormalize(target GetEyePos() - self GetEyePos());
     forward = AnglesToForward(self GetPlayerAngles());
-  
     dot = vectordot(dirToTarget, forward);
-  
-    if(dot > 0.75)
+
+    minDot = 0.75;
+    if(DistanceSquared(self.origin, target.origin) < 32400)
+        minDot = 0.58;
+
+    if(dot > minDot)
     {
         return true;
     }
-  
-  return false;
 
+    return false;
 }
 
-////////////////////////////////////////////////////////////
 // CanSeeTarget
-///////////////////////////////////////////////////////////
 CanSeeTarget()
 {
     if(!isDefined(self.bestTarget))
@@ -2166,11 +2022,7 @@ CanSeeTarget()
     return false;
 }
 
-////////////////////////////////////////////////////////////
-// returns true if shooting, moving over a certain speed (depending on skill) etc..
-// obviousTo is the player they are being obvious to
-// also checks the maxEngageRange of obviousTo, if too far away ignore
-////////////////////////////////////////////////////////////
+// Devuelve true si el objetivo se delata (disparo, velocidad > x segun skill, etc.).
 IsBeingObvious(obviousTo)
 {
     if(isdefined(self.hasChopperTarget) && self.hasChopperTarget == true)
@@ -2178,13 +2030,17 @@ IsBeingObvious(obviousTo)
 	    return true;
 	}
   
-    // 013p: distancias al cuadrado (sin raiz cuadrada). Las reglas son las de siempre:
-    // un objetivo quieto y lejos de un bot no se delata, de modo que la ventaja de los
-    // francotiradores humanos se mantiene intacta.
+  // 013p: distancias al cuadrado (mismas reglas de obviedad que la original).
     obviousDistSq = DistanceSquared(obviousTo.origin, self.origin);
 
+    //a quemarropa siempre es obvio independientemente del rango del arma
+    if(obviousDistSq < (350.0 * 350.0))
+    {
+        return true;
+    }
+
     //check obvious distance agains maxEnageRange
-    if(obviousDistSq > (obviousTo.maxEngageRange * obviousTo.maxEngageRange))
+    if(isDefined(obviousTo.maxEngageRange) && obviousDistSq > (obviousTo.maxEngageRange * obviousTo.maxEngageRange))
     {
         return false;
     }
@@ -2221,9 +2077,7 @@ IsBeingObvious(obviousTo)
   return false;
 }
 
-////////////////////////////////////////////////////////////
 // CanSee a player?
-///////////////////////////////////////////////////////////
 CanSee(target)
 {
 
@@ -2231,7 +2085,6 @@ CanSee(target)
     {
         return false;
     }
-
 
     //do a ray to see if we can see the target
     visTrace = bullettrace(self GetEyePos(), target GetEyePos(), false, self);
@@ -2253,9 +2106,7 @@ CanSee(target)
     }
 }
 
-////////////////////////////////////////////////////////////
 // CanSee a position
-///////////////////////////////////////////////////////////
 CanSeePos(target)
 {
     if(self maps\mp\_flashgrenades::isFlashbanged())
@@ -2283,17 +2134,13 @@ CanSeePos(target)
     }
 }
 
-////////////////////////////////////////////////////////////
 // snaffled from gametypes/dom.gsc
-///////////////////////////////////////////////////////////
 getFlagTeam()
 {
 	return self.useObj maps\mp\gametypes\_gameobjects::getOwnerTeam();
 }
 
-////////////////////////////////////////////////////////////
 // process commands from other players
-///////////////////////////////////////////////////////////
 ProcessCommands()
 {
 	self endon( "disconnect" );
@@ -2411,11 +2258,7 @@ ProcessCommands()
     }
 }
 
-
-////////////////////////////////////////////////////////////
-// Revival 0.0.26-test: investigate the last known position of a recent attacker.
-// Returns true when this temporary tactical goal took ownership of movement.
-///////////////////////////////////////////////////////////
+  // Revival: investiga la ultima posicion conocida de un atacante reciente; devuelve true si toma prioridad.
 TryDamageMemoryPursuit()
 {
     if(!isDefined(self.revivalLastAttackerTime) || self.revivalLastAttackerTime <= 0)
@@ -2489,9 +2332,7 @@ TryDamageMemoryPursuit()
     return true;
 }
 
-////////////////////////////////////////////////////////////
 // Try play the current game type
-///////////////////////////////////////////////////////////
 TryPlayGame()
 {
 
@@ -2607,21 +2448,14 @@ TryPlayGame()
         }
         else
         {
-            // Revival 0.0.28-test: when TDM/FFA bots have no immediate enemy,
-            // do not loiter around their spawn waiting for TargetBestEnemy.
-            // Pick a temporary, traffic/death-aware exploration waypoint and
-            // push into the map. Each bot samples a different candidate set, so
-            // a freshly spawned team naturally fans out instead of marching to
-            // one global destination.
+            // Revival: en TDM/FFA sin enemigo cercano, explora hacia un waypoint de presion para no acampar en spawn.
             self TryForwardPressure();
         }
 		level.minDistToObj = 200;
     }
 }
 
-////////////////////////////////////////////////////////////
 // Revival 0.0.29-test - Human Frontline Guidance
-////////////////////////////////////////////////////////////
 RefreshHumanFrontlineGuide()
 {
     // Human guidance is intentionally team-only. In FFA the human is an enemy,
@@ -2729,9 +2563,7 @@ RefreshHumanFrontlineGuide()
     return true;
 }
 
-////////////////////////////////////////////////////////////
 // Revival 0.0.28-test - Forward Pressure / Spawn Escape
-////////////////////////////////////////////////////////////
 TryForwardPressure()
 {
     if(!isDefined(level.waypoints) || level.waypointCount <= 0)
@@ -2755,9 +2587,7 @@ TryForwardPressure()
     now = gettime();
     targetValid = false;
 
-    // 0.0.29-test: periodically sample the real human teammate as a soft
-    // frontline reference. The target below remains an independently selected
-    // waypoint; this only biases which sector wins the sample.
+    // Revival: muestrea al companero humano como referencia suave de frente sin seguirlo literalmente.
     humanGuideActive = self RefreshHumanFrontlineGuide();
 
     if(self.revivalPushTargetWp >= 0 && self.revivalPushTargetWp < level.waypointCount && now < self.revivalPushTargetUntil)
@@ -2775,9 +2605,7 @@ TryForwardPressure()
         if(isDefined(self.pers["team"]))
             teamForDanger = self.pers["team"];
 
-        // Twelve random samples keep this cheap even on 600+ node graphs.
-        // The three roles alter how strongly distance from this life's spawn
-        // matters, while randomness prevents deterministic team-wide choices.
+    // x muestras aleatorias; los roles (0..x) ajustan el peso respecto al spawn.
         samples = 12;
         for(pushSample = 0; pushSample < samples; pushSample++)
         {
@@ -2798,10 +2626,7 @@ TryForwardPressure()
             score -= (GetWaypointTraffic(candidateWp) * 140.0);
             score -= (GetRevivalDeathHeat(candidateWp, teamForDanger) * 220.0);
 
-            // Revival 0.0.29-test: if the human teammate has established a
-            // useful forward sector, favor waypoints in the same broad area.
-            // The strongest reward is roughly 350-1000 units from the human,
-            // deliberately avoiding a direct follow/stack-on-player target.
+        // Revival: favorece waypoints en el sector avanzado del companero humano.
             if(humanGuideActive && isDefined(self.revivalHumanGuidePos))
             {
                 guideDist = Distance(candidatePos, self.revivalHumanGuidePos);
@@ -2846,9 +2671,7 @@ TryForwardPressure()
     return true;
 }
 
-////////////////////////////////////////////////////////////
 // Decide whether to follow static waypoints or path dynamically
-////////////////////////////////////////////////////////////
 PathToObjective()
 {
 
@@ -2895,10 +2718,7 @@ PathToObjective()
     }
 }
 
-////////////////////////////////////////////////////////////
-// Permite a los bots activar sus rachas de bajas (UAV y
-// ataque aereo), descartando el helicoptero si lo reciben.
-////////////////////////////////////////////////////////////
+// Permite a los bots usar rachas (UAV y ataque aereo), descartando el helicoptero.
 HardpointUpdate()
 {
     self endon("disconnect");
@@ -2921,18 +2741,13 @@ HardpointUpdate()
     }
 }
 
-////////////////////////////////////////////////////////////
-// 
-///////////////////////////////////////////////////////////
 PeZBOTMainLoop()
 {
 	self endon( "disconnect" );
 
     self.bThreadsRunning = true;
   
-    // Revival 0.0.30-test: respect the stock CoD4 prematch freeze. Bots are
-    // allowed to spawn with the map, but their AI threads do not start until
-    // the same prematch period that freezes human players has ended.
+    // Revival: respeta la pausa prematch antes de iniciar los hilos de IA.
     while(self.sessionstate != "playing" || (isDefined(level.inPrematchPeriod) && level.inPrematchPeriod) || (isDefined(level.gameEnded) && level.gameEnded))
     {
         self freezecontrols(true);
@@ -2961,18 +2776,13 @@ PeZBOTMainLoop()
     self.revivalLastAttackerPos = undefined;
     self.revivalLastAttackerTime = 0;
 
-    // Revival 0.0.28-test: remember this life's spawn and give each bot a
-    // lightweight forward-pressure personality. 0 = local guard, 1 = pusher,
-    // 2 = wide explorer. The role only affects idle navigation; combat and
-    // gametype objectives keep priority.
+    // Revival: guarda el spawn de esta vida y asigna rol de exploracion (0=guardia, 1=avance, 2=explorador).
     self.revivalSpawnOrigin = self.origin;
     self.revivalSpawnTime = gettime();
     self.revivalPushTargetWp = -1;
     self.revivalPushTargetUntil = 0;
 
-    // Revival 0.0.29-test: intermittent human-frontline guidance. Bots do not
-    // follow the player entity; they only remember the human teammate's current
-    // waypoint sector for a few seconds and use it as a soft navigation bias.
+    // Revival: memoria intermitente del frente humano para orientar la exploracion.
     self.revivalHumanGuideWp = -1;
     self.revivalHumanGuidePos = undefined;
     self.revivalHumanGuideUntil = 0;
@@ -3013,10 +2823,7 @@ PeZBOTMainLoop()
   
 	for(;;)
 	{
-        // Keep the bot AI paused during any later prematch/round-start gate as
-        // well. This matters for round-based modes where players can be frozen
-        // again between rounds. No pathing, combat, or utility decisions run
-        // until normal play resumes.
+        // Mantiene la IA pausada durante cualquier compuerta prematch o inicio de ronda.
 	    while(self.sessionstate != "playing" || (isDefined(level.inPrematchPeriod) && level.inPrematchPeriod) || (isDefined(level.gameEnded) && level.gameEnded))
 	    {
             self notify("BotMovementComplete");
@@ -3060,26 +2867,58 @@ PeZBOTMainLoop()
 			case "combat":
                 if(isDefined(self.bestTarget))
                 {
-                    // Revival 0.0.6:
-                    // Evaluate target visibility once for this combat decision pass.
-                    // Vanilla/Revival 0.0.5 could call CanSeeTarget() again in the
-                    // chopper branch, repeating smoke/FOV/trace work.
+        // Revival: evalua visibilidad del objetivo una sola vez por pase de combate.
                     targetVisibleThisPass = self CanSeeTarget();
 
                     if(targetVisibleThisPass)
                     {
                         self.bFaceNearestEnemy = true;
             
+                        // 013p: crouch tactico breve en 1v1 (skill alto) para dificultar headshots; de pie si esta en retirada/emboscada
+                        nowCombat = gettime();
+                        if(isDefined(level.pezSmart) && level.pezSmart && (!isDefined(self.pezAmbushReactUntil) || nowCombat >= self.pezAmbushReactUntil))
+                        {
+                            distCrouch = distance(self.origin, self.bestTarget.origin);
+                            if(level.pezSkill >= 0.6 && self.state != "climb" && !self.bThrowingGrenade && !self.bPlantingBomb && distCrouch > 140 && distCrouch < 950)
+                            {
+                                if(isDefined(self.pezCombatCrouchUntil) && nowCombat < self.pezCombatCrouchUntil)
+                                {
+                                    self.stance = "crouch";
+                                }
+                                else if(!isDefined(self.pezCombatCrouchCooldown) || nowCombat >= self.pezCombatCrouchCooldown)
+                                {
+                                    if(randomInt(100) < 28)
+                                    {
+                                        self.pezCombatCrouchUntil = nowCombat + randomIntRange(400, 750);
+                                        self.pezCombatCrouchCooldown = self.pezCombatCrouchUntil + randomIntRange(1800, 3200);
+                                        self.stance = "crouch";
+                                    }
+                                    else
+                                    {
+                                        self.pezCombatCrouchCooldown = nowCombat + 600;
+                                    }
+                                }
+                                else if(self.stance == "crouch")
+                                {
+                                    self.stance = "stand";
+                                }
+                            }
+                            else if(self.stance == "crouch")
+                            {
+                                self.stance = "stand";
+                            }
+                        }
+
                         //only shoot if facing target
                         if(self IsFacingAtTarget(self.bestTarget))
                         {
 							dist = distance(self.origin, self.bestTarget.origin);
-							if(dist < 100)
+							if(dist < 75 && !self.bShooting && self PezAI_CanFireNow() && !self PezAI_IsSpawnProtected() && !self.bestTarget PezAI_IsSpawnProtected())
 							{
 								self thread StabKnife(dist, self.bestTarget);
 								self waittill("StopShooting");
-								
 							}
+                            else
                             // 013p: tiempo de reaccion humano antes de disparar o lanzar utilidad
                             if(self PezAI_CanFireNow())
                             {
@@ -3105,12 +2944,60 @@ PeZBOTMainLoop()
 							}
                         }
   
-                        //Dodge (mas frecuente y activo al iniciar combate, como un jugador humano)
-                        if(self.currentGoal == "none" || (gettime()-self.dodgeTimer) > randomintrange(450, 850) || isdefined(self.vDodgeObjective))
+                        dodgeInterval = randomintrange(750, 1250);
+                        if(isDefined(level.pezSkill) && level.pezSkill >= 0.7)
+                            dodgeInterval = randomintrange(650, 1050);
+                        if(self.currentGoal == "none" || (gettime()-self.dodgeTimer) > dodgeInterval || isdefined(self.vDodgeObjective))
                         {
 //                          Print3d(self.origin + (0,0,70), "dodging", (1,0,0), 4);
                             self.dodgeTimer = gettime();
-                            if(isDefined(level.waypoints) && level.waypointCount > 0)
+                            combatDist = distance(self.origin, self.bestTarget.origin);
+
+                            // 013p: strafe lateral real en 1v1 cercano (sin depender de waypoints lejanos)
+                            if(isDefined(level.pezSmart) && level.pezSmart && level.pezSkill >= 0.5 && combatDist < 800 && self.state != "climb")
+                            {
+                                if(!isDefined(self.pezStrafeDir))
+                                {
+                                    if(randomInt(2) == 0) self.pezStrafeDir = 1.0;
+                                    else self.pezStrafeDir = -1.0;
+                                }
+                                else if(randomInt(100) < 40)
+                                {
+                                    self.pezStrafeDir = self.pezStrafeDir * -1.0;
+                                }
+
+                                toEnemy = (self.bestTarget.origin[0] - self.origin[0], self.bestTarget.origin[1] - self.origin[1], 0);
+                                if(DistanceSquared((0,0,0), toEnemy) > 1.0)
+                                {
+                                    fwd2D = VectorNormalize(toEnemy);
+                                    lat2D = (fwd2D[1] * self.pezStrafeDir, (0.0 - fwd2D[0]) * self.pezStrafeDir, 0);
+                                    strafeTarget = self.origin + (lat2D * 75.0);
+                                    trStrafe = bulletTrace(self.origin + (0,0,32), strafeTarget + (0,0,32), false, self);
+                                    if(trStrafe["fraction"] < 0.75)
+                                    {
+                                        self.pezStrafeDir = self.pezStrafeDir * -1.0;
+                                        lat2D = lat2D * -1.0;
+                                        strafeTarget = self.origin + (lat2D * 85.0);
+                                        trStrafe = bulletTrace(self.origin + (0,0,32), strafeTarget + (0,0,32), false, self);
+                                    }
+
+                                    if(trStrafe["fraction"] >= 0.55)
+                                    {
+                                        self.vDodgeObjective = undefined;
+                                        self.vObjectivePos = strafeTarget;
+                                        self BotGoal_EnterGoal("DynWaypointFollowGoal");
+                                    }
+                                    else if(isDefined(level.waypoints) && level.waypointCount > 0)
+                                    {
+                                        nearestWP = GetNearestStaticWaypoint(self.origin);
+                                        dodgeChild = self SelectSafeDodgeChild(nearestWP);
+                                        if(dodgeChild != -1)
+                                            self.vObjectivePos = level.waypoints[dodgeChild].origin;
+                                        self PathToObjective();
+                                    }
+                                }
+                            }
+                            else if(isDefined(level.waypoints) && level.waypointCount > 0)
                             {
                                 nearestWP = GetNearestStaticWaypoint(self.origin);
 
@@ -3182,6 +3069,11 @@ PeZBOTMainLoop()
                         self StopShooting();
                         self TryPlayGame();
                     }
+                }
+                else
+                {
+                    self StopShooting();
+                    self TryPlayGame();
                 }
 			    break;
 			
@@ -3668,9 +3560,6 @@ PeZBOTMainLoop()
         
 		    break;
 		    
-		   
-		    
-
 	  };
 	  
     if(CanDebugDraw())
@@ -3683,7 +3572,6 @@ PeZBOTMainLoop()
       print3d(self.origin + (0, 0, 95), "movespeed: " + self.fMoveSpeed, (1,0,0), 2);
       print3d(self.origin + (0, 0, 105), "currentStaticWP: " + self.currentStaticWp, (1,0,0), 2);
       
-      
     }
     
 	  // 013p: 0.05s = 1 frame de servidor (0.025s ya se redondeaba a 1 frame)
@@ -3692,10 +3580,6 @@ PeZBOTMainLoop()
 
 }
 
-
-////////////////////////////////////////////////////////////
-// 
-///////////////////////////////////////////////////////////
 CanMove(from, direction, distance)
 {
   //ray cast against everything
@@ -3709,9 +3593,6 @@ CanMove(from, direction, distance)
   return (trace["fraction"] == 1.0);
 }
 
-////////////////////////////////////////////////////////////
-// 
-///////////////////////////////////////////////////////////
 ClampToGround()
 {
 	self endon( "disconnect" );
@@ -3742,9 +3623,7 @@ ClampToGround()
   }
 }
 
-////////////////////////////////////////////////////////////
 // stops shooting by freezing controls
-////////////////////////////////////////////////////////////
 StopShooting()
 {
   self notify("StopShooting");
@@ -3753,21 +3632,24 @@ StopShooting()
   self.bThrowingGrenade = false;
 }
 
-////////////////////////////////////////////////////////////
 // noob hax, this just lets the test client jiggle happen for a bit so it can shoot
 // fix this later, its BAAD MMKAY
-///////////////////////////////////////////////////////////
 ShootWeapon()
 {
 	self endon("StopShooting");
 	self endon("disconnect");
 	self endon("killed_player");
 	
-  if(self.bShooting || self.state == "climb" || (isDefined(level.gameEnded) && level.gameEnded) || (isDefined(level.inPrematchPeriod) && level.inPrematchPeriod))
-  {
-    self.bShooting = false;
-	return;
-  }
+    if(self.bShooting)
+    {
+        return;
+    }
+
+    if(self.state == "climb" || (isDefined(level.gameEnded) && level.gameEnded) || (isDefined(level.inPrematchPeriod) && level.inPrematchPeriod))
+    {
+        self.bShooting = false;
+        return;
+    }
   
 //  println("enter shoot");
 
@@ -3788,7 +3670,6 @@ ShootWeapon()
     self SetWeaponAmmoClip(self.pers["weapon"], 30);
   }
 
-  
   if(isDefined(self.pers["weapon"]))
   {
     // 013p: skill en cache (level.pezSkill = dvar svr_pezbots_skill limitado a 0..1)
@@ -3796,9 +3677,24 @@ ShootWeapon()
     
     self freezecontrols(false);
     self.bShooting = true;
-    wait 0.1+(skill*0.3);
+
+    // Rafagas cortas para alternar con la animacion de piernas sin perder presion
+    burstTime = 0.12 + (skill * 0.25);
+    if(isDefined(level.pezSmart) && level.pezSmart && skill >= 0.7 && isDefined(self.bestTarget))
+    {
+        tgtDistShoot = Distance(self.origin, self.bestTarget.origin);
+        if(tgtDistShoot < 900)
+            burstTime = 0.22 + (skill * 0.23);
+        else
+            burstTime = 0.18 + (skill * 0.20);
+    }
+    wait burstTime;
+
     self freezecontrols(true);
     self.bShooting = false;
+
+    if(self.state != "climb" && !self.bThrowingGrenade && isDefined(self.fMoveSpeed) && self.fMoveSpeed > 0)
+        self SetAnim(self.weaponPrefix, self.stance, "walk");
   }
   
   self notify("StopShooting");
@@ -3807,10 +3703,8 @@ ShootWeapon()
   
 }
 
-////////////////////////////////////////////////////////////
 // noob hax, this just lets the test client jiggle happen for a bit so it can shoot
 // fix this later, its BAAD MMKAY
-///////////////////////////////////////////////////////////
 ShouldUseTacticalUtility(dist)
 {
     if(!isDefined(self.revivalNextUtilityTime))
@@ -3821,6 +3715,15 @@ ShouldUseTacticalUtility(dist)
 
     if(dist < 180 || dist > 1400)
         return false;
+
+    // 013p: no regalar el 1v1 lanzando granadas cuando el enemigo es visible o con poca vida
+    if(isDefined(level.pezSmart) && level.pezSmart)
+    {
+        if(isDefined(self.health) && self.health < 65)
+            return false;
+        if(dist < 900 && isDefined(self.bestTarget) && self PezAI_PlayerVisible(self.bestTarget, gettime()))
+            return false;
+    }
 
     bias = 45;
     if(isDefined(self.revivalUtilityBias))
@@ -3838,9 +3741,7 @@ ShouldUseTacticalUtility(dist)
     return true;
 }
 
-////////////////////////////////////////////////////////////
-// Revival 0.0.27-test: weighted tactical utility selection.
-////////////////////////////////////////////////////////////
+// Revival: seleccion ponderada de utilidad tactica.
 ThrowGrenade(dist)
 {
 	self endon("StopShooting");
@@ -3889,9 +3790,6 @@ ThrowGrenade(dist)
     self notify("StopShooting");
 }
 
-////////////////////////////////////////////////////////////
-// 
-///////////////////////////////////////////////////////////
 StabKnife(dist, target)
 {
 	self endon("StopShooting");
@@ -3901,6 +3799,7 @@ StabKnife(dist, target)
 	
     if(self.bShooting)
     {
+        self notify("StopShooting");
 		return;
     }
   
@@ -3920,10 +3819,11 @@ StabKnife(dist, target)
 	self switchtoweapon(self.pers["weapon"]);
 
 	self.bShooting = true;
-	wait 0.4;
+	wait 0.2;
 	self playsound("melee_knife_stab");
-	wait 0.4;
-	if(target.sessionstate == "playing") target thread [[level.callbackPlayerDamage]](self, self, 100, 0, "MOD_MELEE", self.actualWeapon, self.origin, self.origin, "none", 0);
+	wait 0.2;
+	if(isDefined(target) && isDefined(target.sessionstate) && target.sessionstate == "playing" && DistanceSquared(self.origin, target.origin) < 13225)
+        target thread [[level.callbackPlayerDamage]](self, self, 100, 0, "MOD_MELEE", self.actualWeapon, self.origin, self.origin, "none", 0);
 
     self freezecontrols(true);
 	self.bShooting = false;
@@ -3932,11 +3832,14 @@ StabKnife(dist, target)
     self notify("StopShooting");
 }
 
-////////////////////////////////////////////////////////////
 // returns true if attacker attacked me
-///////////////////////////////////////////////////////////
 AttackedMe(attacker)
 {
+  if(isDefined(self.revivalLastAttacker) && self.revivalLastAttacker == attacker && isDefined(self.revivalLastAttackerTime) && (gettime() - self.revivalLastAttackerTime) < 4500)
+  {
+    return true;
+  }
+
   if(!isDefined(self.attackers))
   {
     return false;
@@ -3959,19 +3862,13 @@ AttackedMe(attacker)
   return false;
 }
 
-////////////////////////////////////////////////////////////
-//
-////////////////////////////////////////////////////////////
 SetBotAngles(angles)
 {
     self setplayerangles(angles);
 
 }
 
-////////////////////////////////////////////////////////////
-// will try target nearest enemy
-// if someone is attacking the bot, and the bot can see its attacker, it will use that target
-///////////////////////////////////////////////////////////
+// Apunta al enemigo visible mas cercano o al atacante actual.
 TargetBestEnemy()
 {
 	self endon( "disconnect" );
@@ -3995,9 +3892,6 @@ TargetBestEnemy()
     }
 }
 
-////////////////////////////////////////////////////////////
-// 
-///////////////////////////////////////////////////////////
 BotMove(_vMoveTarget, _fMoveSpeed)
 {
   //cancel any previous moves
@@ -4060,7 +3954,6 @@ BotMove(_vMoveTarget, _fMoveSpeed)
     }
   }
 
-
   //climbing  
   if(self.state == "climb")
   {
@@ -4069,9 +3962,7 @@ BotMove(_vMoveTarget, _fMoveSpeed)
     self.bClampToGround = false;
   }
   
-  //play correct anim for movement
-	// 013p: un bot que ya esta en su destino conserva su animacion (MonitorMovement se encarga del "idle").
-	// Antes, un bot parado en un objetivo alternaba cada 0.1s entre "walk" (aqui) y "craim" (MonitorMovement).
+// 013p: reproduce animacion de movimiento; en destino conserva la actual (MonitorMovement gestiona idle).
 	if(self.state == "climb" || DistanceSquared(self.origin, self.vMoveTarget) > 4.0)
 	    self SetAnim(self.weaponPrefix, self.stance, newMoveType);
 	
@@ -4086,9 +3977,7 @@ BotMove(_vMoveTarget, _fMoveSpeed)
 
 }
 
-////////////////////////////////////////////////////////////
 // push self out of other players
-///////////////////////////////////////////////////////////
 PushOutOfPlayers()
 {
   //Commented out as of 006p to prevent bots getting stuck
@@ -4131,9 +4020,7 @@ PushOutOfPlayers()
 */
 }
 
-////////////////////////////////////////////////////////////
 // Monitors the movement speed and anim based on direction
-///////////////////////////////////////////////////////////
 MonitorMovement()
 {
 	self endon("BotMovementComplete");
@@ -4141,9 +4028,7 @@ MonitorMovement()
 	self endon("killed_player");
     self endon("BotReset");
 
-    // 0.0.37-test: Track actual horizontal displacement separately from the
-    // requested movement state. PeZBOT can retain a walk/run request while
-    // physically stationary, which leaves the testclient model cycling its legs.
+    // 0.0.37-test: rastrea desplazamiento horizontal real separado del estado de movimiento.
     previousAnimOrigin = self.origin;
 
     while(1)
@@ -4173,7 +4058,8 @@ MonitorMovement()
 			else
 			if(self.fBaseMoveSpeed > 8.5 && self.stance != "crouch")
 			{
-				if(isdefined(dist) && dist >= self.botRunDist)
+				forceSprint = ((isDefined(self.pezRetreating) && self.pezRetreating) || (isDefined(self.pezAmbushReactUntil) && gettime() < self.pezAmbushReactUntil)) && !self.bShooting;
+				if(forceSprint || (isdefined(dist) && dist >= self.botRunDist))
 				{
 				   newMoveType = "run";
 				   self.fMoveSpeed = 12.5;
@@ -4194,14 +4080,15 @@ MonitorMovement()
     //shooting, keep moving actively like a human player
     if(self.bShooting)
     {
-        self.fMoveSpeed = self.botwalkspeed * 0.85;
-    }    
+        if(isDefined(level.pezSkill) && level.pezSkill >= 0.7 && isDefined(dist) && dist < 800)
+            self.fMoveSpeed = self.botwalkspeed * 0.65;
+        else
+            self.fMoveSpeed = self.botwalkspeed * 0.55;
+    }
 
     if(!self.bThrowingGrenade)
     {
-        // 0.0.37-test: Reconcile locomotion animation with actual horizontal
-        // displacement. This changes presentation only; fMoveSpeed, movement
-        // targets, BotMoveThread(), and SetOrigin locomotion remain untouched.
+    // 0.0.37-test: reconcilia la animacion con el desplazamiento horizontal real.
         currentAnimOrigin = self.origin;
         actualMoveDistance = Distance((currentAnimOrigin[0], currentAnimOrigin[1], 0), (previousAnimOrigin[0], previousAnimOrigin[1], 0));
 
@@ -4222,14 +4109,11 @@ MonitorMovement()
         previousAnimOrigin = self.origin;
     }
 
-    wait 0.2;
+    wait 0.1;
   }
 
 }
 
-////////////////////////////////////////////////////////////
-// 
-///////////////////////////////////////////////////////////
 BotMoveThread()
 {
 	self endon("BotMovementComplete");
@@ -4250,7 +4134,6 @@ BotMoveThread()
       self notify( "BotMovementComplete" );
     }
 	
-  
 //    moveTarget = (self.vMoveTarget[0], self.vMoveTarget[1], self.origin[2]);
     moveTarget = self.vMoveTarget;
     distance = Distance(moveTarget, self.origin);
@@ -4263,17 +4146,11 @@ BotMoveThread()
     }
     else
     {
-      // Revival 0.0.5:
-      // Keep the smoother 0.0.4 turn behavior, but prevent stale direction
-      // from carrying across unrelated movement segments and guard against
-      // smoothing through world geometry.
+    // Revival: giro suavizado descartando direcciones obsoletas tras pausas/cambios de ruta.
       targetMoveDirection = VectorNormalize(moveTarget-self.origin);
       moveDistance = Distance(self.origin, moveTarget);
 
-      // Revival 0.0.7:
-      // Apply a small local spacing bias away from nearby teammates.
-      // This is steering only: no player is teleported or pushed.
-      // Keep the radius small so authored waypoint intent remains dominant.
+    // Revival: separacion suave respecto a companeros cercanos (solo direccion).
       separationDirection = (0,0,0);
       separationCount = 0;
 
@@ -4321,27 +4198,30 @@ BotMoveThread()
         targetMoveDirection = VectorNormalize((targetMoveDirection * 0.85) + (separationDirection * 0.15));
       }
 
-      // Reset directional history when this movement target changes.
+      // Suaviza el cambio de direccion incluso al cambiar de objetivo (evita saltos bruscos en strafe)
+      if(!isdefined(self.vRevivalMoveDirection))
+        self.vRevivalMoveDirection = targetMoveDirection;
+
       if(!isdefined(self.vRevivalMoveTarget) || Distance(self.vRevivalMoveTarget, moveTarget) > 1)
       {
         self.vRevivalMoveTarget = moveTarget;
-        self.vRevivalMoveDirection = targetMoveDirection;
+        self.vRevivalMoveDirection = VectorNormalize(VectorSmooth(self.vRevivalMoveDirection, targetMoveDirection, 0.25));
       }
       else
       {
-        // Near the destination use the direct authored path direction.
-        // This reduces overshoot/rubberbanding at waypoint arrival.
         if(moveDistance < (self.fMoveSpeed * 3))
-        {
           self.vRevivalMoveDirection = targetMoveDirection;
-        }
         else
-        {
           self.vRevivalMoveDirection = VectorNormalize(VectorSmooth(self.vRevivalMoveDirection, targetMoveDirection, 0.35));
-        }
       }
 
-      proposedMove = self.origin + (self.vRevivalMoveDirection * self.fMoveSpeed);
+      // Reduce el paso temporalmente cuando el bot esta frenando/invirtiendo direccion
+      dirDot = VectorDot(self.vRevivalMoveDirection, targetMoveDirection);
+      stepSpeed = self.fMoveSpeed;
+      if(dirDot < 0.5)
+        stepSpeed = self.fMoveSpeed * 0.55;
+
+      proposedMove = self.origin + (self.vRevivalMoveDirection * stepSpeed);
 
       // Reject a smoothed step that would cross world geometry.
       // Fall back to the direct waypoint direction for this update.
@@ -4361,9 +4241,7 @@ BotMoveThread()
   }
 }
 
-////////////////////////////////////////////////////////////
 // smooth between two vectors by factor 'fFactor' in the form (vC = (vA * (1-factor)) + (vB * factor));)
-///////////////////////////////////////////////////////////
 VectorSmooth(vA, vB, fFactor)
 {
   fFactorRecip = 1.0-fFactor;
@@ -4373,9 +4251,6 @@ VectorSmooth(vA, vB, fFactor)
   return vRVal;
 }
 
-////////////////////////////////////////////////////////////
-// 
-///////////////////////////////////////////////////////////
 IsEnemyChopper()
 {
 
@@ -4387,9 +4262,6 @@ IsEnemyChopper()
   return (false);
 }
 
-////////////////////////////////////////////////////////////
-// 
-///////////////////////////////////////////////////////////
 IsEnemy(player)
 {
   // 013p: level.pezIsDM se calcula una vez en init() (antes: getdvar("g_gametype") en cada llamada)
@@ -4401,10 +4273,7 @@ IsEnemy(player)
   return (false);
 }
 
-
-////////////////////////////////////////////////////////////
 // finds a safe spot to move to in the direction specified
-///////////////////////////////////////////////////////////
 FindSafeMoveToPos(direction, distance)
 {
 	from = self.origin + (0,0,20);
@@ -4451,9 +4320,7 @@ FindSafeMoveToPos(direction, distance)
   return (safePos);
 }
 
-////////////////////////////////////////////////////////////
 // Starts a bot goal thread
-///////////////////////////////////////////////////////////
 BotGoal_EnterGoal(goal)
 {
   if(isdefined(self.currentGoal) && self.currentGoal == goal)
@@ -4483,14 +4350,11 @@ BotGoal_EnterGoal(goal)
       self thread BotGoal_StaticWaypointFollowGoal();
       break;  
       
-      
   };
 
 }
 
-////////////////////////////////////////////////////////////
 // Ends all current goal threads
-///////////////////////////////////////////////////////////
 BotGoal_ClearGoals()
 {
   self notify ( "MeleeCombatGoalComplete" );
@@ -4500,9 +4364,7 @@ BotGoal_ClearGoals()
   self.currentGoal = "none";
 }
 
-////////////////////////////////////////////////////////////
 // Melee combat goal for bot (Stabs, keeps in range etc)
-///////////////////////////////////////////////////////////
 BotGoal_MeleeCombatGoal()
 {
   self endon ( "MeleeCombatGoalComplete" );
@@ -4540,9 +4402,6 @@ BotGoal_MeleeCombatGoal()
   }
 }
 
-////////////////////////////////////////////////////////////
-//
-////////////////////////////////////////////////////////////
 ClampWpToGround(wpPos)
 {
   trace = bulletTrace(wpPos, wpPos + (0,0,-300), false, undefined);
@@ -4567,19 +4426,13 @@ ClampWpToGround(wpPos)
 
 }
 
-////////////////////////////////////////////////////////////
 // Clamp a in between min and max
-////////////////////////////////////////////////////////////
 Clamp(min, a, max)
 {
   return max(min(a, max), min);
 }
 
-////////////////////////////////////////////////////////////
-// Builds a dynamic list of waypoints for the bot to follow, uses brute force wall following, 
-// looks for exits nearest target direction, HAX!!! etc... ;)
-// This function is still kinda bruteforce and dodgy but it will do for now :D
-////////////////////////////////////////////////////////////
+// Genera waypoints dinamicos bordeando obstaculos hacia el objetivo.
 BuildDynWaypointList()
 {
 
@@ -4706,9 +4559,7 @@ BuildDynWaypointList()
   return true;
 }
 
-////////////////////////////////////////////////////////////
 // Dynamic waypoint follow goal, follows a dynamically generated list of waypoints
-///////////////////////////////////////////////////////////
 BotGoal_DynWaypointFollowGoal()
 {
   self endon ( "DynWaypointFollowGoalComplete" );
@@ -4722,8 +4573,9 @@ BotGoal_DynWaypointFollowGoal()
   {
     tempWp = (self.dynWaypointList[self.currDynWaypoint][0], self.dynWaypointList[self.currDynWaypoint][1], self.origin[2]);
 
-    //prevent enemy facing
-    if(self CanSeeTarget())
+    //prevent enemy facing (mantener mira hacia amenaza cercana aunque aun este girando)
+    closeThreat = (isDefined(self.bestTarget) && isDefined(self.bestTarget.sessionstate) && self.bestTarget.sessionstate == "playing" && (DistanceSquared(self.origin, self.bestTarget.origin) < 67600 || self AttackedMe(self.bestTarget)));
+    if(self CanSeeTarget() || closeThreat)
     {
       self.bFaceNearestEnemy = true;
     }
@@ -4749,7 +4601,6 @@ BotGoal_DynWaypointFollowGoal()
       {
         tempWp = (self.dynWaypointList[self.currDynWaypoint][0], self.dynWaypointList[self.currDynWaypoint][1], self.origin[2]);
        
-
           self BotMove(tempWp, self.botwalkspeed);
 
       }
@@ -4770,9 +4621,7 @@ BotGoal_DynWaypointFollowGoal()
   }
 }
 
-////////////////////////////////////////////////////////////
 // debug draw dynamic waypoint list
-////////////////////////////////////////////////////////////
 DrawDynWaypointList()
 {
   if(CanDebugDraw())
@@ -4787,34 +4636,23 @@ DrawDynWaypointList()
   }
 }
 
-////////////////////////////////////////////////////////////
-// static waypoint implementation
-// 1. Array of waypoints, each waypoint has a type (stand, crouch, prone, camp, climb, etc), and a position on the ground.
-// 2. Array of connectivity, list of children for each waypoint
-// Reasoning: Easy to find closest waypoint, and traverse children using connectivity
-////////////////////////////////////////////////////////////
+// Waypoints estaticos: arreglo con tipo (stand, crouch, prone, camp, climb, etc.), origen e hijos.
 
-////////////////////////////////////////////////////////////
 // converts a string into a float
-////////////////////////////////////////////////////////////
 atof(string)
 {
   setdvar("temp_float", string);
   return getdvarfloat("temp_float");
 }
 
-////////////////////////////////////////////////////////////
 // converts a string into an integer
-////////////////////////////////////////////////////////////
 atoi(string)
 {
   setdvar("temp_int", string);
   return getdvarint("temp_int");
 }
 
-////////////////////////////////////////////////////////////
 // Loads static waypoint list from file
-////////////////////////////////////////////////////////////
 LoadStaticWaypoints()
 {
   filename = "PeZBOT_" + tolower(getdvar("mapname")) + "_WP.csv";
@@ -4892,7 +4730,6 @@ LoadStaticWaypoints()
 //    println("read '" + string + "'");
 		tokens = strtok(string, " ");
 
-		
 		//read in child connectivity
 		level.waypoints[level.waypointCount].children = [];
 		level.waypoints[level.waypointCount].childCount = 0;
@@ -4910,9 +4747,7 @@ LoadStaticWaypoints()
   }
 }
 
-////////////////////////////////////////////////////////////
 // debug draw spawns, domination flags, hqs, bombs etc..
-////////////////////////////////////////////////////////////
 DrawLOI(pos, code)
 {
 
@@ -4924,9 +4759,7 @@ DrawLOI(pos, code)
 
 }
 
-////////////////////////////////////////////////////////////
 // debug draw static waypoint list
-////////////////////////////////////////////////////////////
 DrawStaticWaypoints()
 {
   while(1)
@@ -4967,7 +4800,6 @@ DrawStaticWaypoints()
         {
           color = (0,1,0);
         }
-
 
         if(isdefined(level.players) && isdefined(level.players[0]))
         {
@@ -5041,7 +4873,6 @@ DrawStaticWaypoints()
 			//DrawSpawnPoints(getentarray(level.killpoints, "classname"), "Killpoint");
 		}
   
-      
       //draw spawnpoints  
       DrawSpawnPoints(getentarray("mp_sab_spawn_axis", "classname"), "sabS");
       DrawSpawnPoints(getentarray("mp_sab_spawn_allies", "classname"), "sabS");
@@ -5074,9 +4905,6 @@ DrawStaticWaypoints()
   }
 }
 
-////////////////////////////////////////////////////////////
-//
-////////////////////////////////////////////////////////////
 DrawSpawnPoints(spawnpoints, code)
 {
   if(isdefined(spawnpoints))
@@ -5090,15 +4918,10 @@ DrawSpawnPoints(spawnpoints, code)
   }
 }
 
-////////////////////////////////////////////////////////////
 // returns an index to the nearest static waypoint
-////////////////////////////////////////////////////////////
 GetNearestStaticWaypoint(pos)
 {
-    // Revival 0.0.13:
-    // Avoid repeating a full-map waypoint scan when this bot asks for the
-    // nearest static waypoint again almost immediately from essentially the
-    // same position. A meaningful move invalidates the cache.
+    // Revival: cache por bot de waypoint cercano durante x ms para evitar barridos repetidos.
     if(isdefined(self.revivalNearestWpCacheTime) &&
        isdefined(self.revivalNearestWpCachePos) &&
        isdefined(self.revivalNearestWpCacheIndex))
@@ -5140,14 +4963,10 @@ GetNearestStaticWaypoint(pos)
     return nearestWaypoint;
 }
 
-////////////////////////////////////////////////////////////
 // returns true if there is any waypoint closer to pos than wpIndex
-////////////////////////////////////////////////////////////
 AnyWaypointCloser(pos, wpIndex)
 {
-    // Revival 0.0.13:
-    // This function is called repeatedly during normal travel. Reuse a result
-    // for one 100ms window if both objective and current waypoint are unchanged.
+    // Revival: reutiliza resultado por x ms si origen y objetivo no superan x u.
     if(isdefined(self.revivalCloserCacheTime) &&
        isdefined(self.revivalCloserCacheObjective) &&
        isdefined(self.revivalCloserCacheWaypoint) &&
@@ -5192,9 +5011,7 @@ AnyWaypointCloser(pos, wpIndex)
   return foundCloser;
 }
 
-////////////////////////////////////////////////////////////
 // returns true if there is any waypoint closer to objPos than self.origin
-////////////////////////////////////////////////////////////
 AnyWaypointCloserToObjectiveThanMe(objPos)
 {
   if(!isDefined(level.waypoints) || level.waypointCount == 0)
@@ -5202,9 +5019,7 @@ AnyWaypointCloserToObjectiveThanMe(objPos)
     return false;
   }
 
-  // 013p: PathToObjective llama a esta funcion en cada frame y recorria todos los waypoints
-  // con Distance(). Ahora el resultado se reutiliza 300ms mientras el objetivo y el bot
-  // casi no se hayan movido, y se compara con distancias al cuadrado.
+    // 013p: reutiliza resultado por x ms si origen y objetivo cambian menos de x u.
   now = gettime();
   if(isDefined(self.pezCloserObjTime) && (now - self.pezCloserObjTime) < 300 && isDefined(self.pezCloserObjPos) && isDefined(self.pezCloserObjMe))
   {
@@ -5239,9 +5054,7 @@ AnyWaypointCloserToObjectiveThanMe(objPos)
   return result;
 }
 
-////////////////////////////////////////////////////////////
 // static waypoint follow goal, follows static waypoints
-///////////////////////////////////////////////////////////
 BotGoal_StaticWaypointFollowGoal()
 {
   self endon("StaticWaypointFollowGoalComplete");
@@ -5259,10 +5072,7 @@ BotGoal_StaticWaypointFollowGoal()
   //reset flank direction  
 	self.flankSide = (randomIntRange(0,2) - 0.1) * randomFloatRange(0.2, 2.0);
 
-  // Revival 0.0.25-test: local waypoint progress monitor.
-  // This is intentionally separate from the old global BotReset watchdog.
-  // It detects a bot that is animating/running but not actually getting closer
-  // to the waypoint it is committed to.
+    // Revival: monitor local de progreso hacia el waypoint actual.
   revivalProgressWp = -1;
   revivalProgressDist = 999999.0;
   revivalNoProgressTicks = 0;
@@ -5281,8 +5091,9 @@ BotGoal_StaticWaypointFollowGoal()
     //get waypoint pos    
     tempWp = level.waypoints[self.currentStaticWp].origin;
 
-    //prevent enemy facing
-    if(self CanSeeTarget())
+    //prevent enemy facing (mantener mira hacia amenaza cercana aunque aun este girando)
+    closeThreat = (isDefined(self.bestTarget) && isDefined(self.bestTarget.sessionstate) && self.bestTarget.sessionstate == "playing" && (DistanceSquared(self.origin, self.bestTarget.origin) < 67600 || self AttackedMe(self.bestTarget)));
+    if(self CanSeeTarget() || closeThreat)
     {
       self.bFaceNearestEnemy = true;
     }
@@ -5293,7 +5104,6 @@ BotGoal_StaticWaypointFollowGoal()
       fwdDir = anglesToForward(self getplayerangles());
       moveDir = tempWp-self.origin;
       moveDir = VectorNormalize((moveDir[0], moveDir[1], 0));
-      
       
       if(self.state == "climb")
       {
@@ -5318,10 +5128,7 @@ BotGoal_StaticWaypointFollowGoal()
     //clamp to xz plane    
     distToWp = Distance((tempWp[0], tempWp[1], self.origin[2]), self.origin);
 
-    // Revival 0.0.25-test - non-teleporting stuck recovery.
-    // A movement update counts as real progress only when the bot closes at least
-    // ~6 units on the SAME waypoint. Small animation/collision jitter therefore
-    // cannot keep a permanently blocked route alive forever.
+    // Revival: recuperacion de atasco sin teletransporte; penaliza el enlace fallido y re-resuelve.
     if(self.state != "climb")
     {
       if(revivalProgressWp != self.currentStaticWp)
@@ -5354,9 +5161,7 @@ BotGoal_StaticWaypointFollowGoal()
         {
           targetWpIdx = GetNearestStaticWaypoint(self.vObjectivePos);
 
-          // Re-solve from the last confirmed graph node and heavily discourage
-          // the hop that just failed. If it is the only valid route A* may still
-          // use it, so authored dead-ends remain traversable.
+            // Re-resuelve desde el ultimo nodo valido penalizando el salto fallido.
           wait randomFloatRange(0.0, 0.025);
           recoveryWp = AStarSearch(self.previousStaticWp, targetWpIdx, -1, failedWp);
         }
@@ -5422,9 +5227,7 @@ BotGoal_StaticWaypointFollowGoal()
         //store last static waypoint
         lastStaticWaypoint = self.currentStaticWp;
         
-        //Find the next node through the authored child-link graph.
-        //Revival 0.0.24-test: stagger searches slightly so groups of bots do not
-        //all execute a large A* search in the same server frame.
+// Busca el siguiente nodo en el grafo (escalona busquedas para evitar picos de CPU).
         if(isDefined(self.revivalSpawnTime) && (gettime() - self.revivalSpawnTime) < 10000)
           wait randomFloatRange(0.0, 0.18);
         else
@@ -5445,7 +5248,6 @@ BotGoal_StaticWaypointFollowGoal()
         tempWp = level.waypoints[self.currentStaticWp].origin;
         
         //move there
-
 
           //initiate climbing only if LAST WAS a climbing waypoint AND CURRENT IS ALSO.        
           if(lastStaticWaypoint != -1  && self.currentStaticWp != -1 && level.waypoints[self.currentStaticWp].type == "climb" && level.waypoints[lastStaticWaypoint].type == "climb")
@@ -5476,16 +5278,13 @@ BotGoal_StaticWaypointFollowGoal()
             self.bClampToGround = true;
           }
          
-
       }
     }
     wait 0.1;
   }
 }
 
-///////////////////////////////////////////////////////////
 // Initiates climbing
-////////////////////////////////////////////////////////////
 BotClimb(_vMoveTarget, _fMoveSpeed)
 {
     self endon("killed_player");
@@ -5532,10 +5331,7 @@ BotClimb(_vMoveTarget, _fMoveSpeed)
 	return;
 }
 
-////////////////////////////////////////////////////////////
-// Returns the number of active bots currently committed to a waypoint.
-// Used only as a soft junction cost; it does not create or skip links.
-////////////////////////////////////////////////////////////
+// Devuelve cuantos bots apuntan a un waypoint (costo suave en cruces).
 UpdateWaypointTrafficCache()
 {
   while(1)
@@ -5575,10 +5371,7 @@ GetWaypointTraffic(wpIdx)
   return 0;
 }
 
-////////////////////////////////////////////////////////////
-// Combat dodge selector that respects the waypoint author's graph.
-// It scores only explicit children of wpIdx. Lower score wins.
-////////////////////////////////////////////////////////////
+// Selecciona esquive de combate entre hijos explicitos de wpIdx (menor puntuacion gana).
 SelectSafeDodgeChild(wpIdx)
 {
   if(!isDefined(level.waypoints) || wpIdx < 0 || wpIdx >= level.waypointCount)
@@ -5630,9 +5423,7 @@ SelectSafeDodgeChild(wpIdx)
   return bestChild;
 }
 
-////////////////////////////////////////////////////////////
 // AStarSearch, performs an astar search
-///////////////////////////////////////////////////////////
 /*
 
 The best-established algorithm for the general searching of optimal paths is A* (pronounced ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¯ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¿ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â½A-starÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¯ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¿ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â½). 
@@ -5645,7 +5436,6 @@ estimate of the cost to the goal from n
 
 priorityqueue Open
 list Closed
-
 
 AStarSearch
    s.g = 0  // s is the start node
@@ -5692,13 +5482,7 @@ RecordRevivalDeathWaypoint()
     if(isDefined(self.pers["team"]))
         team = self.pers["team"];
 
-    // PeZBOT 012p - Rapid-spawn death weighting.
-    //
-    // An ordinary death retains the existing death-heat values exactly.
-    // A bot killed shortly after spawning contributes stronger temporary
-    // team danger so subsequent bots are less willing to feed the same
-    // recently lethal spawn exit. Existing 22-second heat decay remains
-    // responsible for clearing the danger naturally.
+    // PeZBOT 012p: mayor peso de peligro temporal tras muertes rapidas al reaparecer (decae en x s).
     spawnDeathMultiplier = 1.0;
 
     if(isDefined(self.revivalSpawnTime))
@@ -5766,13 +5550,7 @@ GetRevivalDeathHeat(wp, team)
 
 AStarSearch(startWp, goalWp, previousWp, avoidFirstHopWp)
 {
-  // Revival 0.0.24-test - Navigation Scaling / Route Diversity (se conserva todo el coste)
-  //
-  // 013p: misma busqueda A*, mismos costes y misma variacion por ruta que 0.0.24-0.0.29,
-  // pero la lista Open usa arreglos paralelos (f, g, waypoint, primer salto) en lugar de
-  // un spawnstruct por nodo, y el nodo elegido se saca intercambiandolo con el ultimo
-  // (antes se desplazaba toda la lista). Las condiciones que no dependen del hijo
-  // (equipo, sesgo de aparicion, guia humana) se evaluan una sola vez.
+  // 013p / Revival: A* con diversidad de ruta en el primer salto y lista Open en arreglos paralelos (sin structs).
 
   if(startWp == goalWp)
   {
@@ -5912,9 +5690,7 @@ AStarSearch(startWp, goalWp, previousWp, avoidFirstHopWp)
       childOrigin = level.waypoints[childWp].origin;
       newg = nG + distance(nOrigin, childOrigin);
 
-      // Route diversity is deliberately first-hop-only. The path remains an A*
-      // route to the same goal; we merely make equally reasonable junction exits
-      // less likely to collapse an entire group onto one lane.
+  // La diversidad de ruta aplica solo al primer salto para variar caminos en cruces.
       if(nWp == startWp)
       {
         // Stronger live traffic pressure than the previous 90-point cost.
@@ -6010,9 +5786,7 @@ AStarSearch(startWp, goalWp, previousWp, avoidFirstHopWp)
   return -1;
 }
 
-////////////////////////////////////////////////////////////
 // PQIsEmpty, returns true if empty
-////////////////////////////////////////////////////////////
 PQIsEmpty(Q, QSize)
 {
   if(QSize <= 0)
@@ -6023,9 +5797,7 @@ PQIsEmpty(Q, QSize)
   return false;
 }
 
-////////////////////////////////////////////////////////////
 // returns true if n exists in the pQ
-////////////////////////////////////////////////////////////
 PQExists(Q, n, QSize)
 {
   for(i = 0; i < QSize; i++)
@@ -6039,9 +5811,7 @@ PQExists(Q, n, QSize)
   return false;
 }
 
-////////////////////////////////////////////////////////////
 // returns true if n exists in the list
-////////////////////////////////////////////////////////////
 ListExists(list, n, listSize)
 {
   for(i = 0; i < listSize; i++)
@@ -6055,43 +5825,43 @@ ListExists(list, n, listSize)
   return false;
 }
 
-////////////////////////////////////////////////////////////
 // Sets a bot's objective position
-///////////////////////////////////////////////////////////
 SetObjectivePos(pos)
 {
-  //FIXME: optimize
-  dirToObjective = VectorNormalize(pos - self.origin);
-  distToObj = distance(pos, self.origin); 
+    //FIXME: optimize
+    dirToObjective = VectorNormalize(pos - self.origin);
+    distToObj = distance(pos, self.origin); 
   
-  if(isdefined(level.minDistToObj))
+    if(isdefined(level.minDistToObj))
         minDistToObj = level.minDistToObj;
 	else
 	    minDistToObj = 200;
-  //if a long way away from our objective, flank it
-  if(distToObj >= minDistToObj)
-  {
-    flankDir = VectorCross((0,0,1), dirToObjective);
-    
-    //project position out along tangent by distance to target
-    self.vObjectivePos = pos + ((flankDir * ((distToObj / minDistToObj) * minDistToObj)) * self.flankSide);
-    
-    //set to pos of nearest waypoint so that we dont try walk out of the level
-    if(isDefined(level.waypoints) && level.waypointCount)
+
+    if((level.gametype == "dm" || level.gametype == "war") && minDistToObj < 450)
+        minDistToObj = 450;
+
+    //if a long way away from our objective, flank it
+    if(distToObj >= minDistToObj)
     {
-      self.vObjectivePos = level.waypoints[GetNearestStaticWaypoint(self.vObjectivePos)].origin;
+        flankDir = VectorCross((0,0,1), dirToObjective);
+        
+        //project position out along tangent by distance to target
+        self.vObjectivePos = pos + ((flankDir * ((distToObj / minDistToObj) * minDistToObj)) * self.flankSide);
+        
+        //set to pos of nearest waypoint so that we dont try walk out of the level
+        if(isDefined(level.waypoints) && level.waypointCount)
+        {
+        self.vObjectivePos = level.waypoints[GetNearestStaticWaypoint(self.vObjectivePos)].origin;
+        }
+    }  
+    else
+    {
+        self.vObjectivePos = pos;
     }
-  }  
-  else
-  {
-    self.vObjectivePos = pos;
-  }
 
 }
 
-////////////////////////////////////////////////////////////
 //returns true if stunned
-////////////////////////////////////////////////////////////
 IsStunned()
 {
   if(isdefined(self.concussionEndTime) && self.concussionEndTime > gettime())
@@ -6103,9 +5873,7 @@ IsStunned()
   return false;
 }
 
-////////////////////////////////////////////////////////////
 // cast a ray from start to end through smoke, return false if cant see
-////////////////////////////////////////////////////////////
 SmokeTrace(start, end)
 {
   for(g = 0; g < level.smokeListCount; g++)
@@ -6125,9 +5893,6 @@ SmokeTrace(start, end)
   return true;
 }
 
-////////////////////////////////////////////////////////////
-//
-////////////////////////////////////////////////////////////
 AddToSmokeList()
 {
   if(level.smokeListCount+1 > level.smokeList.size)
@@ -6143,9 +5908,6 @@ AddToSmokeList()
   level.smokeListCount++;
 }
 
-////////////////////////////////////////////////////////////
-//
-////////////////////////////////////////////////////////////
 RemoveFromSmokeList(index)
 {
 
@@ -6163,9 +5925,6 @@ RemoveFromSmokeList(index)
 
 }
 
-////////////////////////////////////////////////////////////
-//
-////////////////////////////////////////////////////////////
 UpdateSmokeList()
 {
   while(1)
@@ -6231,9 +5990,6 @@ UpdateSmokeList()
    p = start + mu2 (end - start)
    Return FALSE if the ray doesn't intersect the sphere.
 */
-////////////////////////////////////////////////////////////
-//
-////////////////////////////////////////////////////////////
 RaySphereIntersect(start, end, spherePos, radius)
 {
 
@@ -6259,9 +6015,6 @@ RaySphereIntersect(start, end, spherePos, radius)
    return true;
 }
 
-////////////////////////////////////////////////////////////
-// 
-////////////////////////////////////////////////////////////
 soundMPChatter()
 {
     wait 0.05;
@@ -6292,9 +6045,6 @@ soundMPChatter()
 	}
 }
 
-////////////////////////////////////////////////////////////
-// 
-////////////////////////////////////////////////////////////
 soundIdleChatter()
 {
     wait 0.05;
@@ -6325,9 +6075,6 @@ soundIdleChatter()
 	}
 }
 
-/////////////////////////////////////////////////////////////
-// 
-/////////////////////////////////////////////////////////////
 botPlaySound(sound1, sound2, pause)
 {
     if(level.botTalking == true) return;
@@ -6340,25 +6087,9 @@ botPlaySound(sound1, sound2, pause)
     level.botTalking = false;
 }
 
-////////////////////////////////////////////////////////////
-////////////////////////////////////////////////////////////
-// PeZBOT 013p - IA MEJORADA Y OPTIMIZACION DE CPU
-//
-// Todo lo nuevo vive en funciones PezAI_*. Interruptor general:
-//   svr_pezbots_smart 1   -> IA mejorada (por defecto)
-//   svr_pezbots_smart 0   -> comportamiento de 012p (solo con las optimizaciones de CPU)
-// Radio de conocimiento (solo TDM/FFA):
-//   svr_pezbots_awareness 2000 -> los bots solo "saben" donde estan los enemigos a menos de
-//                                 ese radio (o los vistos por ellos / su equipo hace poco);
-//                                 los demas se dedican a explorar. 0 = sin limite (como 012p).
-//   svr_pezbots_retreat 1  -> los bots heridos que rompen contacto se esconden a curarse (0 = no)
-////////////////////////////////////////////////////////////
-////////////////////////////////////////////////////////////
+// PeZBOT 013p - Funciones PezAI_* (smart=x, awareness=x u, retreat=x).
 
-////////////////////////////////////////////////////////////
-// Lee los dvars una sola vez y los guarda en variables de level.
-// Antes se leian con getdvar* en cada frame y para cada bot.
-////////////////////////////////////////////////////////////
+// Cachea dvars en level para evitar lecturas por frame y por bot.
 PezAI_RefreshConfig()
 {
     level.pezSmart = (getdvarInt("svr_pezbots_smart") != 0);
@@ -6386,7 +6117,7 @@ PezAI_RefreshConfig()
     if(getdvar("scr_player_healthregentime") != "" && getdvarFloat("scr_player_healthregentime") <= 0.0)
         level.pezRegen = false;
 
-    // proteccion de aparicion: segundos sin recibir dano al reaparecer (0 = desactivada)
+    // proteccion de aparicion: x s sin recibir dano al reaparecer (0 = desactivada)
     spawnProt = getdvarFloat("svr_pezbots_spawnprotect");
     if(spawnProt < 0.0)
         spawnProt = 0.0;
@@ -6433,11 +6164,7 @@ PezAI_ConfigWatcher()
     }
 }
 
-////////////////////////////////////////////////////////////
-// Lista compartida de jugadores vivos (se refresca cada 0.1s).
-// Evita que cada bot haga su propio getentarray() varias veces por segundo.
-// Quien la use debe volver a comprobar sessionstate del jugador concreto.
-////////////////////////////////////////////////////////////
+// Lista compartida de jugadores vivos (refresco cada x s); validar sessionstate al usar.
 PezAI_PlayerCache()
 {
     level.pezAlive = [];
@@ -6463,9 +6190,7 @@ PezAI_PlayerCache()
     }
 }
 
-////////////////////////////////////////////////////////////
-// Estado de IA de cada bot (se llama al arrancar el hilo principal y al reaparecer)
-////////////////////////////////////////////////////////////
+// Inicializa el estado de IA de cada bot (hilo principal y respawn).
 PezAI_InitBotState()
 {
     self.pezVisTime = [];
@@ -6505,12 +6230,20 @@ PezAI_InitBotState()
     self.pezDomFlag = -1;
     self.pezDomNext = 0;
 
+    self.pezSnapTurnUntil = 0;
+    self.pezAmbushReactUntil = 0;
+    self.pezShotFromBehindTime = 0;
+    self.pezCombatCrouchUntil = 0;
+    self.pezCombatCrouchCooldown = 0;
+    self.pezHeardTarget = undefined;
+    self.pezHeardTime = 0;
+    self.pezAimHeadUntil = 0;
+    self.pezAimHeadNext = 0;
+
     self.pezWasDown = false;
 }
 
-////////////////////////////////////////////////////////////
-// Se llama desde BotReset: borra solo lo transitorio
-////////////////////////////////////////////////////////////
+// Limpia solo el estado transitorio de IA (llamado desde BotReset).
 PezAI_ResetTransient()
 {
     self.pezRetreating = false;
@@ -6521,12 +6254,18 @@ PezAI_ResetTransient()
     self.pezHuntUntil = 0;
     self.pezDomFlag = -1;
     self.pezDomNext = 0;
+    self.pezSnapTurnUntil = 0;
+    self.pezAmbushReactUntil = 0;
+    self.pezShotFromBehindTime = 0;
+    self.pezCombatCrouchUntil = 0;
+    self.pezCombatCrouchCooldown = 0;
+    self.pezHeardTarget = undefined;
+    self.pezHeardTime = 0;
+    self.pezAimHeadUntil = 0;
+    self.pezAimHeadNext = 0;
 }
 
-////////////////////////////////////////////////////////////
-// Nueva vida. El hilo principal sobrevive a la muerte del bot, asi que
-// lo que dependia del punto de aparicion se quedaba con el de la primera vida.
-////////////////////////////////////////////////////////////
+// Reinicia estado de IA dependiente de la vida/spawn al reaparecer.
 PezAI_OnRespawn()
 {
     now = gettime();
@@ -6554,12 +6293,13 @@ PezAI_OnRespawn()
     self.flankSide = (randomIntRange(0,2) - 0.1) * 2.0;
     self.iShouldCrouch = randomIntRange(0,2);
 
+    if(isDefined(level.pezSkill) && level.pezSkill >= 0.5)
+        self setPerk("specialty_bulletaccuracy");
+
     self PezAI_InitBotState();
 }
 
-////////////////////////////////////////////////////////////
-// Jugadores a tener en cuenta como equipo (sin el propio bot)
-////////////////////////////////////////////////////////////
+// Cuenta companeros activos (excluye al propio bot).
 PezAI_IsTeammate(p)
 {
     if(!isDefined(p) || p == self)
@@ -6574,10 +6314,8 @@ PezAI_IsTeammate(p)
     return (p.pers["team"] == self.pers["team"]);
 }
 
-////////////////////////////////////////////////////////////
-// Cache de vision: el resultado de "puedo ver a p" vale 100ms.
-// Antes cada hilo (bucle principal, hilos de ruta, apuntado) repetia trazas por su cuenta.
-////////////////////////////////////////////////////////////
+// Cache de vision por par bot-objetivo (validez x ms).
+// Cache de vision por par bot-objetivo (mas reactiva a corta distancia).
 PezAI_PlayerVisible(p, now)
 {
     if(!isDefined(self.pezVisTime))
@@ -6587,8 +6325,11 @@ PezAI_PlayerVisible(p, now)
     }
 
     num = p getEntityNumber();
+    cacheMs = 100;
+    if(DistanceSquared(self.origin, p.origin) < 122500)
+        cacheMs = 45;
 
-    if(isDefined(self.pezVisTime[num]) && (now - self.pezVisTime[num]) < 100)
+    if(isDefined(self.pezVisTime[num]) && (now - self.pezVisTime[num]) < cacheMs)
     {
         return self.pezVisRes[num];
     }
@@ -6601,12 +6342,7 @@ PezAI_PlayerVisible(p, now)
     return res;
 }
 
-////////////////////////////////////////////////////////////
-// Mismas reglas de vision que la CanSeeTarget original:
-// cegado, "obviedad" del objetivo (distancia/movimiento/disparo), campo de vision,
-// humo y linea de tiro. La obviedad se conserva tal cual: un francotirador humano
-// quieto lejos de los bots sigue pasando desapercibido.
-////////////////////////////////////////////////////////////
+// Reglas de vision: elimina punto ciego a quemarropa y respalda traza al torso.
 PezAI_ComputeVisible(p)
 {
     if(p.sessionstate != "playing")
@@ -6618,20 +6354,30 @@ PezAI_ComputeVisible(p)
     if(!(p IsBeingObvious(self)))
         return false;
 
+    distSq = DistanceSquared(self.origin, p.origin);
     eyePos = self GetEyePos();
     targetEye = p GetEyePos();
 
-    //si nadie le ha disparado al bot, el objetivo debe estar delante
-    if(!self AttackedMe(p))
+    // A <= 220u (48400 u^2) detecta presencia en 360 grados si hay linea de vision;
+    // entre 220u y 420u usa vision periferica amplia (-0.15).
+    if(distSq > 48400)
     {
-        fwdDir = anglestoforward(self getplayerangles());
-        dirToTarget = vectorNormalize(targetEye - eyePos);
+        heardRecently = (isDefined(self.pezHeardTarget) && self.pezHeardTarget == p && isDefined(self.pezHeardTime) && (gettime() - self.pezHeardTime) < 1200);
+        if(!self AttackedMe(p) && !heardRecently)
+        {
+            fwdDir = anglestoforward(self getplayerangles());
+            dirToTarget = vectorNormalize(targetEye - eyePos);
 
-        if(vectorDot(fwdDir, dirToTarget) <= 0.25)
-            return false;
+            minDot = 0.15;
+            if(distSq < 176400)
+                minDot = -0.15;
+
+            if(vectorDot(fwdDir, dirToTarget) <= minDot)
+                return false;
+        }
     }
 
-    if(!SmokeTrace(eyePos, targetEye))
+    if(distSq > 19600 && !SmokeTrace(eyePos, targetEye))
         return false;
 
     visTrace = bullettrace(eyePos, targetEye, false, self);
@@ -6645,6 +6391,21 @@ PezAI_ComputeVisible(p)
         return true;
     }
 
+    // Respaldo al torso si la cabeza esta tapada parcialmente a corta/media distancia
+    if(distSq < 490000)
+    {
+        targetBody = p.origin + (0,0,36);
+        visTraceBody = bullettrace(eyePos, targetBody, false, self);
+        if(visTraceBody["fraction"] == 1)
+        {
+            if(CanDebugDraw())
+            {
+                line(eyePos, visTraceBody["position"], (0,1.0,0));
+            }
+            return true;
+        }
+    }
+
     if(CanDebugDraw())
     {
         line(eyePos, visTrace["position"], (1,0,0));
@@ -6653,13 +6414,7 @@ PezAI_ComputeVisible(p)
     return false;
 }
 
-////////////////////////////////////////////////////////////
-// CanSeeTarget con la IA mejorada.
-// Diferencias con la original:
-//  - la linea de vision se comprueba de verdad (cada 100ms) en lugar de una vez cada 3s
-//  - sin vision directa, el bot solo "recuerda" al objetivo 1.8s (antes 3s) y apunta
-//    al ultimo punto donde lo vio, no a su posicion real a traves de la pared
-////////////////////////////////////////////////////////////
+// CanSeeTarget mejorado: traza real cada x ms y memoria corta de x s al ultimo punto visto.
 PezAI_CanSeeTargetSmart()
 {
     tgt = self.bestTarget;
@@ -6673,7 +6428,7 @@ PezAI_CanSeeTargetSmart()
         return true;
     }
 
-    if((now - self.fTargetMemory) < 1800 && isdefined(self.rememberedTarget) && self.rememberedTarget == tgt && self.rememberedTarget.sessionstate == "playing")
+    if((now - self.fTargetMemory) < 1800 && isDefined(self.rememberedTarget) && self.rememberedTarget == tgt && self.rememberedTarget.sessionstate == "playing")
     {
         return true;
     }
@@ -6682,24 +6437,25 @@ PezAI_CanSeeTargetSmart()
     return false;
 }
 
-////////////////////////////////////////////////////////////
-// Registra un avistamiento real: reaccion, ultimo punto visto y aviso al equipo
-////////////////////////////////////////////////////////////
+// Registra avistamiento real: reaccion, ultimo punto visto y aviso al equipo.
 PezAI_NoteSighting(tgt, now)
 {
     if(self.pezLastNoteTime == now)
         return;
     self.pezLastNoteTime = now;
 
-    // adquisicion nueva (otro objetivo, o lo habia perdido mas de 1.2s)
+    // adquisicion nueva (otro objetivo o perdido > x s)
     if(!isDefined(self.pezAcqTarget) || self.pezAcqTarget != tgt || (now - self.pezLastLosTime) > 1200)
     {
         self.pezAcqTarget = tgt;
         self.pezAcquireTime = now;
 
-        react = randomIntRange(110, 230) + int((1.0 - level.pezSkill) * 450.0);
+        // Tiempo de reaccion agil en dificultad alta (~90-140ms totales con el ciclo de escaneo en skill 1.0)
+        react = randomIntRange(25, 70) + int((1.0 - level.pezSkill) * 380.0);
         if(self AttackedMe(tgt))
-            react = int(react * 0.5);
+            react = int(react * 0.25);
+        if(isDefined(self.pezShotFromBehindTime) && (now - self.pezShotFromBehindTime) < 1000)
+            react = 0;
         self.pezReactMs = react;
     }
 
@@ -6727,9 +6483,7 @@ PezAI_NoteSighting(tgt, now)
     }
 }
 
-////////////////////////////////////////////////////////////
-// Posicion del ultimo enemigo avistado por algun companero (menos de 6s) o undefined
-////////////////////////////////////////////////////////////
+// Devuelve la ultima posicion vista por un companero en los ultimos x s, o undefined.
 PezAI_GetTeamSightPos(now)
 {
     if(level.pezIsDM || !isDefined(self.pers["team"]))
@@ -6746,9 +6500,7 @@ PezAI_GetTeamSightPos(now)
     return level.pezSightPos[t];
 }
 
-////////////////////////////////////////////////////////////
-// Cache de CanSee(): 150ms
-////////////////////////////////////////////////////////////
+// Cache de CanSee() con validez de x ms.
 PezAI_CanSeeCached(target)
 {
     now = gettime();
@@ -6767,10 +6519,7 @@ PezAI_CanSeeCached(target)
     return res;
 }
 
-////////////////////////////////////////////////////////////
-// Reaccion humana: no dispara hasta pasado su tiempo de reaccion tras ver al enemigo,
-// y solo hace fuego de supresion un instante hacia donde lo vio por ultima vez.
-////////////////////////////////////////////////////////////
+// Reaccion humana: espera tiempo de reaccion y limita fuego de supresion tras perder vista.
 PezAI_CanFireNow()
 {
     if(!level.pezSmart)
@@ -6790,11 +6539,7 @@ PezAI_CanFireNow()
     return true;
 }
 
-////////////////////////////////////////////////////////////
-// Hilo de percepcion/apuntado de cada bot (sustituye al bucle de TargetBestEnemy)
-// - cada 0.05s: apuntado (barato, usa la vision en cache)
-// - cada ~0.2s: seleccion de amenaza
-////////////////////////////////////////////////////////////
+// Hilo de percepcion/apuntado: apunta cada x s y evalua amenaza cada x s.
 PezAI_TargetTick()
 {
     if(self.sessionstate != "playing")
@@ -6802,13 +6547,14 @@ PezAI_TargetTick()
 
     now = gettime();
 
-    if(!isDefined(self.pezNextScan) || now >= self.pezNextScan || !isDefined(self.bestTarget))
+    needRescan = (!isDefined(self.pezNextScan) || now >= self.pezNextScan || !isDefined(self.bestTarget) || !isDefined(self.bestTarget.sessionstate) || self.bestTarget.sessionstate != "playing");
+    if(needRescan)
     {
-        interval = 200;
-        if(isDefined(level.chopper))
+        interval = 180 - int(level.pezSkill * 130.0);
+        if(isDefined(level.chopper) && interval > 100)
             interval = 100;
 
-        self.pezNextScan = now + interval + randomInt(60);
+        self.pezNextScan = now + interval + randomInt(20);
         self PezAI_ScanThreats(now);
     }
 
@@ -6818,12 +6564,7 @@ PezAI_TargetTick()
     }
 }
 
-////////////////////////////////////////////////////////////
-// Seleccion de amenaza.
-// Original: siempre el enemigo mas cercano en linea recta (aunque estuviera tras una pared).
-// Ahora: entre los 6 mas cercanos se puntua y se prefiere al que realmente puede ver
-// o al que le esta disparando, con un poco de inercia para no cambiar de objetivo continuamente.
-////////////////////////////////////////////////////////////
+// Seleccion de amenaza entre los x mas cercanos: prioriza visibles/atacantes con inercia.
 PezAI_ScanThreats(now)
 {
     players = level.pezAlive;
@@ -6877,12 +6618,45 @@ PezAI_ScanThreats(now)
         return;
     }
 
+    // Asegura que un atacante reciente por la espalda/flanco siempre entre en evaluacion aunque haya > 6 jugadores cerca
+    if(isDefined(self.revivalLastAttacker) && isDefined(self.revivalLastAttackerTime) && (now - self.revivalLastAttackerTime) < 2500)
+    {
+        att = self.revivalLastAttacker;
+        if(isDefined(att) && att != self && isDefined(att.sessionstate) && att.sessionstate == "playing" && !self PezAI_IsTeammate(att))
+        {
+            foundAtt = false;
+            for(c = 0; c < candN; c++)
+            {
+                if(candP[c] == att)
+                {
+                    foundAtt = true;
+                    break;
+                }
+            }
+            if(!foundAtt)
+            {
+                if(candN < 6)
+                {
+                    candP[candN] = att;
+                    candD[candN] = DistanceSquared(self.origin, att.origin);
+                    candN++;
+                }
+                else
+                {
+                    candP[candN - 1] = att;
+                    candD[candN - 1] = DistanceSquared(self.origin, att.origin);
+                }
+            }
+        }
+    }
+
     maxRange = 999999.0;
     if(isDefined(self.maxEngageRange))
         maxRange = self.maxEngageRange;
 
     best = undefined;
     bestScore = 999999999.0;
+    bestVis = false;
     anyVisible = false;
 
     for(c = 0; c < candN; c++)
@@ -6893,18 +6667,39 @@ PezAI_ScanThreats(now)
         attacked = self AttackedMe(p);
         vis = false;
 
-        if(targetDist <= maxRange)
+        // Oido tactico: detecta disparos cercanos (< 950u) o movimiento cercano (< 320u)
+        if(level.pezSkill >= 0.5 && (targetDist <= maxRange || targetDist < 320.0))
+        {
+            isShootingNear = (targetDist < 950.0 && p AttackButtonPressed());
+            isMovingNear = (targetDist < 320.0 && isDefined(p.fVelSquared) && p.fVelSquared > 16.0);
+            if(isShootingNear || isMovingNear)
+            {
+                self.pezHeardTarget = p;
+                self.pezHeardTime = now;
+            }
+        }
+
+        if(targetDist <= maxRange || targetDist < 350.0)
             vis = self PezAI_PlayerVisible(p, now);
 
         if(vis)
         {
             score = score * 0.30;
+            if(targetDist < 300.0)
+                score = score * 0.45;
             anyVisible = true;
         }
         else if(attacked)
         {
+            score = score * 0.60;
+        }
+        else if(targetDist < 220.0)
+        {
             score = score * 0.65;
         }
+
+        if(isDefined(self.revivalLastAttacker) && self.revivalLastAttacker == p && isDefined(self.revivalLastAttackerTime) && (now - self.revivalLastAttackerTime) < 1500)
+            score = score * 0.55;
 
         if(isDefined(self.bestTarget) && p == self.bestTarget)
             score = score * 0.85;
@@ -6916,10 +6711,13 @@ PezAI_ScanThreats(now)
         {
             bestScore = score;
             best = p;
+            bestVis = vis;
         }
     }
 
     self.bestTarget = best;
+    if(isDefined(best) && bestVis)
+        self PezAI_NoteSighting(best, now);
 
     // helicoptero enemigo a la vista y ningun jugador enemigo visible: atacar al helicoptero
     if(!anyVisible && isDefined(level.chopper) && self CanSee(level.chopper) && level.chopper.currentstate != "leaving" && level.chopper.currentstate != "crashing")
@@ -6932,14 +6730,7 @@ PezAI_ScanThreats(now)
     }
 }
 
-////////////////////////////////////////////////////////////
-// Apuntado.
-//  - giro rapido con errores grandes y fino con errores pequenos
-//  - anticipa un poco el movimiento del objetivo
-//  - sin vision directa apunta al ultimo punto visto (mas la deriva de su movimiento),
-//    no a la posicion real del enemigo
-//  - la dispersion crece con la distancia y es mayor en los primeros 0.8s de contacto
-////////////////////////////////////////////////////////////
+// Apuntado progresivo con anticipacion, ultimo punto visto y dispersion dinamica (mayor en los primeros x s).
 PezAI_AimTick(now)
 {
     eyePos = self GetEyePos();
@@ -6964,22 +6755,52 @@ PezAI_AimTick(now)
         if(vis)
         {
             targetPos = tgt GetTargetablePos();
+            tgtDist = Distance(self.origin, tgt.origin);
+
+            // 013p: punteria frecuente a pecho superior/cabeza en skill alto
+            if(skill >= 0.7 && tgtDist < 1200)
+            {
+                headChance = 24;
+                if(skill >= 0.85)
+                    headChance = 38;
+
+                if(isDefined(self.pezAimHeadUntil) && now < self.pezAimHeadUntil)
+                {
+                    targetPos = tgt getEye() - (0,0,6);
+                }
+                else if(!isDefined(self.pezAimHeadNext) || now >= self.pezAimHeadNext)
+                {
+                    if(randomInt(100) < headChance)
+                    {
+                        self.pezAimHeadUntil = now + randomIntRange(320, 620);
+                        self.pezAimHeadNext = self.pezAimHeadUntil + randomIntRange(500, 1100);
+                        targetPos = tgt getEye() - (0,0,6);
+                    }
+                    else
+                    {
+                        self.pezAimHeadNext = now + 350;
+                    }
+                }
+            }
 
             if(isDefined(tgt.pezDisp))
             {
-                leadScale = 0.6 + (skill * 0.8);
+                if(tgtDist < 500)
+                    leadScale = 0.55 + (skill * 0.55);
+                else
+                    leadScale = 0.65 + (skill * 0.75);
                 leadX = Clamp(-45.0, tgt.pezDisp[0] * leadScale, 45.0);
                 leadY = Clamp(-45.0, tgt.pezDisp[1] * leadScale, 45.0);
                 targetPos = targetPos + (leadX, leadY, 0);
             }
 
-            spread = spread + 0.10 + (Distance(self.origin, tgt.origin) * 0.00025);
+            spread = spread + ((1.0 - skill) * 0.08) + (tgtDist * (0.000025 + ((1.0 - skill) * 0.00014)));
 
             if(isDefined(self.pezAcquireTime))
             {
                 acq = now - self.pezAcquireTime;
-                if(acq < 800)
-                    spread = spread + (((800 - acq) / 800.0) * 1.0);
+                if(acq < 400)
+                    spread = spread + (((400 - acq) / 400.0) * (0.35 * (1.0 - (skill * 0.92))));
             }
         }
         else if(isDefined(self.pezLastSeenPos) && isDefined(self.pezLastSeenTime) && (now - self.pezLastSeenTime) < 4000)
@@ -7006,10 +6827,18 @@ PezAI_AimTick(now)
     fwdDir = anglesToForward(self getplayerangles());
     dotToTarget = vectorDot(fwdDir, targetDirection);
 
-    turnFactor = 0.18 + ((1.0 - dotToTarget) * 0.70);
-    if(turnFactor > 0.6)
-        turnFactor = 0.6;
-    turnFactor = turnFactor * (0.75 + (0.25 * skill));
+    turnFactor = 0.52 + ((1.0 - dotToTarget) * 0.65);
+    if(turnFactor > 0.90)
+        turnFactor = 0.90;
+    turnFactor = turnFactor * (0.58 + (0.42 * skill));
+
+    // Giro rapido al recibir fuego por la espalda
+    if(isDefined(self.pezSnapTurnUntil) && now < self.pezSnapTurnUntil && dotToTarget < 0.82)
+    {
+        snapFactor = 0.82 + (0.12 * skill);
+        if(snapFactor > turnFactor)
+            turnFactor = snapFactor;
+    }
 
     angles = vectorToAngles(VectorNormalize(VectorSmooth(fwdDir, targetDirection, turnFactor)));
 
@@ -7021,13 +6850,7 @@ PezAI_AimTick(now)
     self SetBotAngles(angles);
 }
 
-////////////////////////////////////////////////////////////
-// Persecucion del enemigo.
-// Fija el objetivo (sin moverse). Devuelve true si habia un objetivo que fijar.
-// Con la IA mejorada: la posicion se calcula con un poco de incertidumbre y se mantiene
-// 0.5-2.4s (antes se recalculaba cada frame con la posicion exacta del enemigo), y en
-// TDM/FFA los enemigos fuera del radio de conocimiento no atraen al bot.
-////////////////////////////////////////////////////////////
+// Persecucion: fija objetivo con incertidumbre mantenida x-x s y respeta radio de conocimiento en TDM/FFA.
 PezAI_SetHuntObjective()
 {
     if(!isDefined(self.bestTarget))
@@ -7053,8 +6876,7 @@ PezAI_SetHuntObjective()
 
     now = gettime();
 
-    // SetObjectivePos (desvio de flanqueo + waypoint mas cercano) se recalculaba en cada frame.
-    // Con la misma posicion de caza basta repetirlo cada 300ms, o antes si otro codigo cambio el objetivo.
+    // Recalcula SetObjectivePos cada x ms si no cambio el objetivo.
     if(isDefined(self.pezObjApplied) && isDefined(self.pezObjFor) && DistanceSquared(self.pezObjFor, huntPos) < 1.0 && DistanceSquared(self.pezObjApplied, self.vObjectivePos) < 1.0 && (now - self.pezObjTime) < 300)
         return true;
 
@@ -7084,7 +6906,10 @@ PezAI_GetHuntPos()
     now = gettime();
 
     if(isDefined(self.pezHuntPos) && isDefined(self.pezHuntTarget) && self.pezHuntTarget == tgt && now < self.pezHuntUntil)
-        return self.pezHuntPos;
+    {
+        if(DistanceSquared(self.origin, tgt.origin) > 122500)
+            return self.pezHuntPos;
+    }
 
     targetDist = Distance(self.origin, tgt.origin);
     basePos = tgt.origin;
@@ -7121,7 +6946,7 @@ PezAI_GetHuntPos()
         }
     }
 
-    // incertidumbre: crece con la distancia, desaparece si lo vi hace menos de 1.5s
+    // incertidumbre: crece con la distancia, desaparece si lo vi hace < x s
     noise = targetDist * 0.10;
     if(noise > 380.0)
         noise = 380.0;
@@ -7150,12 +6975,7 @@ PezAI_GetHuntPos()
     return pos;
 }
 
-////////////////////////////////////////////////////////////
-// Retirada para curarse.
-// Un bot con poca salud que acaba de ser herido busca un waypoint cercano oculto a la vista del
-// enemigo y alejado de el, va hasta alli (disparando si lo tiene a la vista) y espera a curarse.
-// Si el enemigo lo acorrala a menos de 230 unidades, pelea.
-////////////////////////////////////////////////////////////
+// Retirada para curarse cuando tiene poca salud; si lo acorralan a < x u, pelea.
 PezAI_UpdateRetreat(now)
 {
     if(!isDefined(self.pezRetreating))
@@ -7194,15 +7014,19 @@ PezAI_UpdateRetreat(now)
     if(self.pezNeverRetreat || now < self.pezRetreatCooldown)
         return;
 
-    if(frac > self.pezRetreatFrac)
+    shotFromBehind = (isDefined(self.pezShotFromBehindTime) && (now - self.pezShotFromBehindTime) < 1000);
+    retreatThreshold = self.pezRetreatFrac;
+    if(shotFromBehind && retreatThreshold < 0.70)
+        retreatThreshold = 0.70;
+
+    if(frac > retreatThreshold)
         return;
 
     if((now - self.pezLastHurtTime) > 3500)
         return;
 
-    // con un enemigo a la vista es mejor seguir peleando que correr a campo abierto:
-    // solo se retira cuando ha roto el contacto visual (o le disparan desde donde no ve)
-    if(isDefined(self.pezLastLosTime) && (now - self.pezLastLosTime) < 700)
+    // con enemigo visible sigue peleando; se retira al romper contacto, recibir fuego sin verlo o ser emboscado por la espalda
+    if(!shotFromBehind && isDefined(self.pezLastLosTime) && (now - self.pezLastLosTime) < 700)
         return;
 
     if(self.state == "climb" || self.bombActionTimer != 0 || self.bThrowingGrenade || self.bPlantingBomb)
@@ -7292,11 +7116,7 @@ PezAI_RetreatTick()
     }
 }
 
-////////////////////////////////////////////////////////////
-// Elige un waypoint de escondite: busqueda en anchura (3 saltos, 28 nodos como maximo)
-// puntuando lejania de la amenaza, cercania al bot, poco trafico/muertes recientes y,
-// sobre todo, que no tenga linea de vision desde la posicion del enemigo (7 trazas como maximo).
-////////////////////////////////////////////////////////////
+// Busca waypoint de escondite (BFS hasta x saltos / x nodos, <= x trazas) lejos y oculto del enemigo.
 PezAI_PickHideWp()
 {
     if(!isDefined(level.waypoints) || level.waypointCount <= 0)
@@ -7404,11 +7224,7 @@ PezAI_PickHideWp()
     return bestWp;
 }
 
-////////////////////////////////////////////////////////////
-// Domination: reparte a los bots entre las banderas que no son de su equipo.
-// Cada bandera ya "ocupada" por companeros suma 450 unidades de distancia virtual
-// y la bandera actual resta 150 para que no cambien de objetivo constantemente.
-////////////////////////////////////////////////////////////
+// Domination: reparte bots entre banderas enemigas/neutrales (penaliza x u por aliado y bonifica x u la actual).
 PezAI_PickDomFlag()
 {
     smart = (isDefined(level.pezSmart) && level.pezSmart);
@@ -7472,14 +7288,7 @@ PezAI_FlagLoad(flagIdx)
     return load;
 }
 
-////////////////////////////////////////////////////////////
-// Rejilla espacial de waypoints (celdas de 384 unidades).
-// GetNearestStaticWaypoint recorria TODOS los waypoints en cada llamada.
-// La busqueda es exacta: se examinan anillos de celdas hasta que ningun waypoint
-// de un anillo posterior pueda estar mas cerca que el mejor encontrado.
-// Si no es concluyente devuelve -1 y el llamador hace el barrido lineal de siempre.
-// En modo dev (editor de waypoints) no se usa porque los waypoints cambian en vivo.
-////////////////////////////////////////////////////////////
+// Rejilla espacial de waypoints (celdas de x u); busqueda exacta por anillos (fallback lineal en dev o si retorna -1).
 PezAI_BuildWpGrid()
 {
     grid = [];
@@ -7559,7 +7368,7 @@ PezAI_GridNearestWp(pos)
             }
         }
 
-        // ningun waypoint de un anillo posterior puede estar mas cerca que ring*cellSize
+        // ningun waypoint exterior puede estar mas cerca que ring*cellSize
         if(level.pezGridBest >= 0)
         {
             reach = ring * cellSize;
@@ -7578,13 +7387,7 @@ PezAI_GridNearestWp(pos)
     return level.pezGridBest;
 }
 
-////////////////////////////////////////////////////////////
-// Siguiente waypoint de la ruta.
-// Cada vez que el bot llegaba a un waypoint se lanzaba un A* completo. En un nodo de
-// "pasillo" (un solo enlace, o dos si uno es de donde viene) no hay eleccion real: se
-// reutiliza el camino calculado en la ultima busqueda. En los cruces se vuelve a buscar,
-// de modo que la variacion de rutas, el trafico y el calor de muertes funcionan igual.
-////////////////////////////////////////////////////////////
+// Siguiente waypoint reutilizando ruta en nodos de pasillo; recalcula A* en cruces.
 PezAI_NextWaypoint(curWp, goalWp, prevWp)
 {
     if(isDefined(self.pezPath) && isDefined(self.pezPathGoal) && self.pezPathGoal == goalWp && curWp >= 0 && curWp < level.waypointCount)
@@ -7628,7 +7431,7 @@ PezAI_NextWaypoint(curWp, goalWp, prevWp)
     return AStarSearch(curWp, goalWp, prevWp, -1);
 }
 
-// 013p: cuerpo original de TargetBestEnemy (una pasada). Se usa con svr_pezbots_smart 0.
+// 013p: cuerpo original de TargetBestEnemy (usado cuando smart=0).
 PezAI_LegacyTargetTick()
 {
 		players = getentarray("player", "classname");
@@ -7645,9 +7448,7 @@ PezAI_LegacyTargetTick()
 			    {
 			        tempDist = DistanceSquared(self.origin, player.origin);
 
-                    // Revival 0.0.6:
-                    // Cache candidate threat/visibility for this scan pass instead
-                    // of recomputing the same checks multiple times.
+    // Revival: cachea visibilidad/amenaza en esta pasada.
                     playerAttackedMe = self AttackedMe(player);
                     playerVisible = false;
                     if(playerAttackedMe)
@@ -7754,7 +7555,6 @@ PezAI_LegacyTargetTick()
 	    }	
 }
 
-
 /*
 ===============================================================================
  Funcion: HookSniperDamage()
@@ -7817,14 +7617,10 @@ HookSniperDamage()
 */
 SniperCallback_PlayerDamage(eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDeath, sWeapon, vPoint, vDir, sHitLoc, timeOffset)
 {
-    // --- Proteccion de aparicion (ver PezAI_SpawnProtInit) ---
-    // 1) Si la victima acaba de reaparecer, el golpe se ignora: ni dano, ni
-    //    retroceso, ni marcador de impacto para el atacante.
+	// Proteccion de aparicion (PezAI_SpawnProtInit): ignora dano/retroceso/hitmarker si victima o atacante estan protegidos.
     if(self PezAI_SpawnProtBlocks(sMeansOfDeath))
         return;
 
-    // 2) Si el atacante sigue protegido al reaparecer, tampoco puede hacer
-    //    dano a otros jugadores hasta que termine su proteccion.
     if(isDefined(eAttacker) && isPlayer(eAttacker) && eAttacker != self && eAttacker PezAI_SpawnProtBlocks(sMeansOfDeath))
         return;
 
@@ -7832,9 +7628,136 @@ SniperCallback_PlayerDamage(eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDea
     {
         iDamage = 1000;
     }
+    else if (isDefined(eAttacker) && isPlayer(eAttacker) && !IsHumanPlayer(eAttacker) && eAttacker != self)
+    {
+        // Potenciador de balas SOLO para bots (compensa hipfire segun distancia, alcance y dispersion del arma)
+        iDamage = self PezAI_CalcBotBulletDamage(eAttacker, iDamage, sMeansOfDeath, sWeapon);
+    }
+
+    if(isDefined(self.bIsBot) && self.bIsBot && isDefined(eAttacker) && isPlayer(eAttacker) && eAttacker != self && self IsEnemy(eAttacker))
+    {
+        self PezAI_OnDamaged(eAttacker);
+    }
+
+    // Inmunidad total (sin empujon ni tiron de mira) para snipers humanos
+    if (IsHumanPlayer(self) && IsHumanSniperWeapon(self getCurrentWeapon()))
+    {
+        if (isDefined(sMeansOfDeath) && (sMeansOfDeath == "MOD_RIFLE_BULLET" || sMeansOfDeath == "MOD_PISTOL_BULLET" || sMeansOfDeath == "MOD_HEAD_SHOT"))
+        {
+            if (isDefined(level.iDFLAGS_NO_KNOCKBACK))
+                iDFlags = iDFlags | level.iDFLAGS_NO_KNOCKBACK;
+            else
+                iDFlags = iDFlags | 8;
+
+            // Si el impacto no es letal, descuenta la vida directo sin activar viewkick en el cliente
+            if (self.health > iDamage)
+            {
+                self.health -= iDamage;
+                return;
+            }
+        }
+    }
 
     if (isDefined(level.origCallbackPlayerDamage))
         self [[level.origCallbackPlayerDamage]](eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDeath, sWeapon, vPoint, vDir, sHitLoc, timeOffset);
+}
+
+// Calcula el multiplicador de dano para balas disparadas por bots (no afecta granadas, cuchillo ni humanos)
+PezAI_CalcBotBulletDamage(bot, baseDamage, sMeansOfDeath, sWeapon)
+{
+    scale = getdvarFloat("svr_pezbots_botdmg_scale");
+    if (scale <= 0.0 || !isDefined(sMeansOfDeath) || !isDefined(sWeapon))
+        return baseDamage;
+
+    // Solo aplica a impactos de bala (excluye explosivos, caidas y cuchillo)
+    if (sMeansOfDeath != "MOD_RIFLE_BULLET" && sMeansOfDeath != "MOD_PISTOL_BULLET" && sMeansOfDeath != "MOD_HEAD_SHOT")
+        return baseDamage;
+
+    dist = Distance(bot.origin, self.origin);
+
+    // A quemarropa (< 220u) el hipfire del bot ya es letal; no necesita bono extra
+    if (dist <= 220.0)
+        return baseDamage;
+
+    // 1. Factor de distancia normalizado (crece progresivamente entre 220u y 2000u)
+    distFactor = (dist - 220.0) / 1780.0;
+    if (distFactor > 1.25)
+        distFactor = 1.25;
+
+// 2. Factor de alcance efectivo del arma (leido desde PeZBOT_WeaponDefs.csv)
+    engageRange = 1500.0;
+    if (isDefined(bot.maxEngageRange) && bot.maxEngageRange > 0)
+        engageRange = bot.maxEngageRange * 1.0;
+
+    rangeFactor = engageRange / 1500.0;
+    if (rangeFactor < 0.6)
+        rangeFactor = 0.6;
+    if (rangeFactor > 1.6)
+        rangeFactor = 1.6;
+
+    // 3. Factor de dispersion de cadera (hipfire) segun clase de arma
+    spreadFactor = 1.0;
+    if (isSubStr(sWeapon, "saw") || isSubStr(sWeapon, "rpd") || isSubStr(sWeapon, "m60e4"))
+        spreadFactor = 1.45; // Ametralladoras ligeras: mucha dispersion de cadera + alto alcance
+    else if (IsHumanSniperWeapon(sWeapon))
+        spreadFactor = 1.50; // Francotiradores sin mira (hipfire puro) + maximo alcance
+    else if (isSubStr(sWeapon, "ak47") || isSubStr(sWeapon, "g3") || isSubStr(sWeapon, "m14") || isSubStr(sWeapon, "m4") || isSubStr(sWeapon, "g36c") || isSubStr(sWeapon, "m16"))
+        spreadFactor = 1.15; // Fusiles de asalto
+    else if (isSubStr(sWeapon, "mp5") || isSubStr(sWeapon, "skorpion") || isSubStr(sWeapon, "uzi") || isSubStr(sWeapon, "ak74u") || isSubStr(sWeapon, "p90"))
+        spreadFactor = 0.85; // Subfusiles: poca dispersion de cadera y menor alcance
+    else if (isSubStr(sWeapon, "winchester") || isSubStr(sWeapon, "m1014"))
+        spreadFactor = 0.70; // Escopetas: disenan para corta distancia
+
+    // Bono acumulado: mas distancia + mayor alcance + mayor dispersion = mayor compensacion
+    bonusMult = distFactor * rangeFactor * spreadFactor * 0.95 * scale;
+    finalDamage = int(baseDamage * (1.0 + bonusMult));
+
+    // Limite de seguridad para evitar que una pistola o SMG mate de 1 bala al cruzar el mapa
+    if (finalDamage > 160 && !IsHumanSniperWeapon(sWeapon))
+        finalDamage = 160;
+
+    return finalDamage;
+}
+
+
+// 013p: reaccion inmediata del bot al recibir dano (especialmente por la espalda o flanco)
+PezAI_OnDamaged(eAttacker)
+{
+    if(!isDefined(self.sessionstate) || self.sessionstate != "playing")
+        return;
+
+    now = gettime();
+    self.revivalLastAttacker = eAttacker;
+    self.revivalLastAttackerPos = eAttacker.origin;
+    self.revivalLastAttackerTime = now;
+    self.pezLastHurtTime = now;
+
+    if(!isDefined(level.pezSmart) || !level.pezSmart)
+        return;
+
+    toAttacker = (eAttacker.origin[0] - self.origin[0], eAttacker.origin[1] - self.origin[1], 0);
+    if(DistanceSquared((0,0,0), toAttacker) <= 1.0)
+        return;
+
+    fwd = anglesToForward(self getplayerangles());
+    fwd2D = VectorNormalize((fwd[0], fwd[1], 0));
+    dir2D = VectorNormalize(toAttacker);
+    dot = vectorDot(fwd2D, dir2D);
+
+    // Ataque por la espalda o fuera del cono frontal
+    if(dot < 0.35)
+    {
+        self.pezShotFromBehindTime = now;
+        self.pezSnapTurnUntil = now + 500;
+        self.pezAmbushReactUntil = now + 800;
+        self.pezNextScan = 0;
+        self.pezReactMs = 0;
+        self.bestTarget = eAttacker;
+        self.bFaceNearestEnemy = true;
+        self.dodgeTimer = 0;
+        if(self.stance == "crouch")
+            self.stance = "stand";
+    }
 }
 
 /*
@@ -7974,13 +7897,22 @@ MonitorHumanSnipers()
                 if (!isDefined(player))
                     continue;
 
-                // Garantizar que los bots jamas tengan los perks que leen estos DVARs
+                // Los bots nunca usan recarga rapida de sniper, y solo usan bulletaccuracy cuando el DVAR de sniper (0.001) no esta activo
                 if (!IsHumanPlayer(player))
                 {
-                    if (player hasPerk("specialty_bulletaccuracy"))
-                        player unsetPerk("specialty_bulletaccuracy");
                     if (player hasPerk("specialty_fastreload"))
                         player unsetPerk("specialty_fastreload");
+
+                    if (sniperDvarsActive || !isDefined(level.pezSkill) || level.pezSkill < 0.5)
+                    {
+                        if (player hasPerk("specialty_bulletaccuracy"))
+                            player unsetPerk("specialty_bulletaccuracy");
+                    }
+                    else if (isDefined(player.sessionstate) && player.sessionstate == "playing")
+                    {
+                        if (!player hasPerk("specialty_bulletaccuracy"))
+                            player setPerk("specialty_bulletaccuracy");
+                    }
                     continue;
                 }
 
@@ -8031,6 +7963,12 @@ MonitorHumanSnipers()
             // Actualizar DVARs globales del servidor solo cuando cambia el estado
             if (anyHumanHoldingSniper && !sniperDvarsActive)
             {
+                for (i = 0; i < level.players.size; i++)
+                {
+                    bot = level.players[i];
+                    if (isDefined(bot) && !IsHumanPlayer(bot) && bot hasPerk("specialty_bulletaccuracy"))
+                        bot unsetPerk("specialty_bulletaccuracy");
+                }
                 setDvar("perk_weapSpreadMultiplier", "0.001");
                 setDvar("perk_weapReloadMultiplier", "0.35");
                 sniperDvarsActive = true;
@@ -8192,12 +8130,14 @@ SetHumanSniperClientDvars(enable)
     {
         self setClientDvar("perk_weapSpreadMultiplier", "0.001");
         self setClientDvar("perk_weapReloadMultiplier", "0.35");
+        self setClientDvar("bg_viewKickScale", "0");
         self.sniperClientDvarActive = true;
     }
     else if (!enable && self.sniperClientDvarActive)
     {
         self setClientDvar("perk_weapSpreadMultiplier", "0.65");
         self setClientDvar("perk_weapReloadMultiplier", "0.5");
+        self setClientDvar("bg_viewKickScale", "0.8");
         self.sniperClientDvarActive = false;
     }
 }
@@ -8273,8 +8213,6 @@ ClearTempSniperPerks()
     }
 }
 
-
-
 DisableHelicopterHardpoint()
 {
     while (!isDefined(level.hardpointItems))
@@ -8332,7 +8270,6 @@ DisableHelicopterHardpoint()
         wait 0.1;
     }
 }
-
 
 /*
 ===============================================================================
@@ -8511,9 +8448,7 @@ PezAI_IsSpawnProtected()
     return true;
 }
 
-// Impide que un jugador humano lance granadas (frag, flash, humo, aturdidora)
-// mientras dura su proteccion de aparicion, vaciando temporalmente su municion
-// de granadas y restaurandola al terminar la proteccion.
+// Bloquea el lanzamiento de granadas durante la proteccion de aparicion restaurando la municion al terminar.
 PezAI_SpawnProtBlockGrenades()
 {
     self endon("disconnect");
@@ -8601,7 +8536,6 @@ PezAI_SpawnProtBlocks(sMeansOfDeath)
     return true;
 }
 
-
 /*
 ===============================================================================
  DETECTOR DE CAMPERS (anti-camper troll)  -  by KenoLiebre
@@ -8638,9 +8572,9 @@ PezAI_SpawnProtBlocks(sMeansOfDeath)
 
  Dvars (se pueden cambiar en caliente: PezAI_ConfigWatcher los relee cada 1s):
    svr_pezbots_camp            1    1 = activo, 0 = desactivado
-   svr_pezbots_camp_time       20   segundos en la misma zona antes del aviso
-   svr_pezbots_camp_warn       10   segundos para moverse antes de desarmarlo
-   svr_pezbots_camp_radius     300  radio (unidades) de la "misma zona"
+   svr_pezbots_camp_time       x   segundos en la misma zona antes del aviso
+   svr_pezbots_camp_warn       x   segundos para moverse antes de desarmarlo
+   svr_pezbots_camp_radius     unidades  radio (unidades) de la "misma zona"
    svr_pezbots_camp_gametypes       vacio = todos los modos; o lista, ej: "war dm"
 
  Nota: los textos van sin tildes ni enie a proposito (el archivo es ASCII puro
@@ -8648,13 +8582,11 @@ PezAI_SpawnProtBlocks(sMeansOfDeath)
 ===============================================================================
 */
 
-// Textos del HUD. Deben precachearse al cargar el mapa (se llama desde init()).
-// Se usan referencias localizadas (&"...") + setText para no gastar
-// config-strings en tiempo de ejecucion.
+// Precachea textos HUD al cargar el mapa usando referencias localizadas (&"...").
 PezCamp_Precache()
 {
     level.pezCampHeader = &"-- Detector de Campers by KenoLiebre --";
-    level.pezCampTimerLabel = &"Muevete o te dejo sin armas en: ";
+    level.pezCampTimerLabel = &"Corre ratita o KenoLiebre te deja sin armas en: ";
 
     level.pezCampMsgs = [];
     level.pezCampMsgs[0] = &"Echaste raices? Aqui no se cultivan tomates!";
@@ -8672,8 +8604,7 @@ PezCamp_Precache()
         precacheString(level.pezCampMsgs[i]);
 }
 
-// Engancha a todos los jugadores: los que ya estaban y los que se conecten
-// despues (los bots tambien disparan "connected"; se descartan en PezCamp_Life).
+// Engancha jugadores actuales y futuros (descarta bots en PezCamp_Life).
 PezCamp_Init()
 {
     players = getentarray("player", "classname");
@@ -8708,8 +8639,7 @@ PezCamp_Watch()
     }
 }
 
-// Vigila una vida del jugador. Termina al morir, al acabar la partida,
-// al castigarlo o cuando aparece una vida nueva (pez_camp_end).
+// Vigila una vida del jugador hasta morir, fin de partida, castigo o nueva vida.
 PezCamp_Life()
 {
     self endon("disconnect");
@@ -8789,7 +8719,7 @@ PezCamp_Life()
             break;
         }
 
-        // aviso en curso: parpadeo del contador y un pitido a 3, 2 y 1 segundos del final
+        // aviso en curso: parpadeo del contador y pitido en los ultimos x s
         remaining = warnUntil - now;
         urgent = (remaining <= 3000);
 
@@ -8798,7 +8728,7 @@ PezCamp_Life()
 
         if(urgent)
         {
-            // segundos que faltan redondeados hacia arriba (3000ms -> 3, 2999ms -> 3, 2000ms -> 2...)
+            // segundos restantes redondeados hacia arriba
             sec = int((remaining + 999) / 1000.0);
             if(sec != lastBeep)
             {
@@ -8828,9 +8758,7 @@ PezCamp_IsExempt()
     return false;
 }
 
-// Castigo: le quita todas las armas y lo anuncia a todo el servidor.
-// Se queda aqui (vigilando que siga sin armas) hasta que el jugador muera o
-// termine la partida; al reaparecer recibe su equipo normal.
+// Castigo: retira todas las armas, lo anuncia al servidor y mantiene desarmado hasta morir o fin de partida.
 PezCamp_Punish()
 {
     self PezCamp_ClearHud();
@@ -8856,8 +8784,7 @@ PezCamp_Punish()
     }
 }
 
-// Crea las tres lineas del aviso: firma del programador, mensaje troll al azar
-// y cuenta atras. Se guardan en self.pezCampHud para poder destruirlas luego.
+// Crea las 3 lineas del aviso HUD (firma, mensaje y cuenta atras).
 PezCamp_ShowHud(warnMs)
 {
     self PezCamp_ClearHud();
