@@ -1934,9 +1934,9 @@ IsFacingAtTarget(target)
     forward = AnglesToForward(self GetPlayerAngles());
     dot = vectordot(dirToTarget, forward);
 
-    minDot = 0.75;
+    minDot = 0.975; // ~12.8 grados de tolerancia en media/larga distancia
     if(DistanceSquared(self.origin, target.origin) < 32400)
-        minDot = 0.58;
+        minDot = 0.92; // ~23 grados en combate muy cercano (hipfire CQC)
 
     if(dot > minDot)
     {
@@ -6450,12 +6450,12 @@ PezAI_NoteSighting(tgt, now)
         self.pezAcqTarget = tgt;
         self.pezAcquireTime = now;
 
-        // Tiempo de reaccion agil en dificultad alta (~90-140ms totales con el ciclo de escaneo en skill 1.0)
-        react = randomIntRange(25, 70) + int((1.0 - level.pezSkill) * 380.0);
+        // Reaccion humana de nivel pro en skill 1.0 (~135-190 ms visual, ~110-165 ms bajo fuego)
+        react = randomIntRange(135, 190) + int((1.0 - level.pezSkill) * 320.0);
         if(self AttackedMe(tgt))
-            react = int(react * 0.25);
+            react = int(react * 0.80);
         if(isDefined(self.pezShotFromBehindTime) && (now - self.pezShotFromBehindTime) < 1000)
-            react = 0;
+            react = randomIntRange(110, 165) + int((1.0 - level.pezSkill) * 200.0);
         self.pezReactMs = react;
     }
 
@@ -6799,8 +6799,8 @@ PezAI_AimTick(now)
             if(isDefined(self.pezAcquireTime))
             {
                 acq = now - self.pezAcquireTime;
-                if(acq < 400)
-                    spread = spread + (((400 - acq) / 400.0) * (0.35 * (1.0 - (skill * 0.92))));
+                if(acq < 320)
+                    spread = spread + (((320 - acq) / 320.0) * (0.95 * (1.0 - (skill * 0.72))));
             }
         }
         else if(isDefined(self.pezLastSeenPos) && isDefined(self.pezLastSeenTime) && (now - self.pezLastSeenTime) < 4000)
@@ -6823,24 +6823,41 @@ PezAI_AimTick(now)
         }
     }
 
-    targetDirection = VectorNormalize(targetPos - eyePos);
-    fwdDir = anglesToForward(self getplayerangles());
-    dotToTarget = vectorDot(fwdDir, targetDirection);
+    targetAngles = vectorToAngles(VectorNormalize(targetPos - eyePos));
+    curAngles = self getplayerangles();
 
-    turnFactor = 0.52 + ((1.0 - dotToTarget) * 0.65);
-    if(turnFactor > 0.90)
-        turnFactor = 0.90;
-    turnFactor = turnFactor * (0.58 + (0.42 * skill));
+    // Diferencia angular normalizada a [-180, 180]
+    pitchDiff = targetAngles[0] - curAngles[0];
+    while(pitchDiff > 180.0) pitchDiff -= 360.0;
+    while(pitchDiff < -180.0) pitchDiff += 360.0;
 
-    // Giro rapido al recibir fuego por la espalda
-    if(isDefined(self.pezSnapTurnUntil) && now < self.pezSnapTurnUntil && dotToTarget < 0.82)
-    {
-        snapFactor = 0.82 + (0.12 * skill);
-        if(snapFactor > turnFactor)
-            turnFactor = snapFactor;
-    }
+    yawDiff = targetAngles[1] - curAngles[1];
+    while(yawDiff > 180.0) yawDiff -= 360.0;
+    while(yawDiff < -180.0) yawDiff += 360.0;
 
-    angles = vectorToAngles(VectorNormalize(VectorSmooth(fwdDir, targetDirection, turnFactor)));
+    totalDiff = abs(yawDiff) + abs(pitchDiff);
+
+    // Tope fisico humano por tick (0.05s): ~840 deg/s pico en skill 1.0 (~42 deg/tick)
+    maxDegPerTick = 16.0 + (26.0 * skill);
+    if(isDefined(self.pezSnapTurnUntil) && now < self.pezSnapTurnUntil && abs(yawDiff) > 35.0)
+        maxDegPerTick = 18.0 + (27.0 * skill); // ~45 deg/tick en giro reactivo por la espalda
+
+    // Suavizado proporcional cerca del objetivo (microajuste humano) y velocidad tope en giros largos
+    smoothGain = 0.36 + (0.28 * skill);
+    if(abs(yawDiff) > 50.0)
+        smoothGain = 0.75; // En giros amplios manda el tope angular, no el frenado prematuro
+
+    yawStep = Clamp(maxDegPerTick * -1.0, yawDiff * smoothGain, maxDegPerTick);
+    pitchStep = Clamp((maxDegPerTick * 0.75) * -1.0, pitchDiff * smoothGain, maxDegPerTick * 0.75);
+
+    // Micro-imprecision transitoria tras giros rapidos (>12 deg en un tick)
+    stepMag = abs(yawStep) + abs(pitchStep);
+    if(stepMag > 12.0)
+        spread = spread + ((stepMag / 45.0) * (1.35 - (0.45 * skill)));
+
+    newPitch = Clamp(-85.0, curAngles[0] + pitchStep, 85.0);
+    newYaw = curAngles[1] + yawStep;
+    angles = (newPitch, newYaw, 0);
 
     if(spread > 0 && self.bShooting)
     {
@@ -7751,7 +7768,8 @@ PezAI_OnDamaged(eAttacker)
         self.pezSnapTurnUntil = now + 500;
         self.pezAmbushReactUntil = now + 800;
         self.pezNextScan = 0;
-        self.pezReactMs = 0;
+        self.pezAcquireTime = now;
+        self.pezReactMs = randomIntRange(110, 165) + int((1.0 - level.pezSkill) * 200.0);
         self.bestTarget = eAttacker;
         self.bFaceNearestEnemy = true;
         self.dodgeTimer = 0;
