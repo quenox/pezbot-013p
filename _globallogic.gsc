@@ -66,6 +66,8 @@ init()
 	level.placement["all"] = [];
 	
 	level.postRoundTime = 8.0;
+	if ( getDvar( "scr_finalkillcam" ) == "" )
+		setDvar( "scr_finalkillcam", 1 );
 	
 	level.inOvertime = false;
 
@@ -1278,7 +1280,10 @@ endGame( winner, endReasonText )
 				thread announceRoundWinner( winner, level.roundEndDelay / 4 );
 			
 			if ( hitRoundLimit() || hitScoreLimit() )
-				roundEndWait( level.roundEndDelay / 2, false );
+			{
+				if ( !isDefined( level.finalKillcam ) || getDvarInt( "scr_finalkillcam" ) == 0 )
+					roundEndWait( level.roundEndDelay / 2, false );
+			}
 			else
 				roundEndWait( level.roundEndDelay, true );
 		}
@@ -1475,7 +1480,16 @@ endGame( winner, endReasonText )
 		}
 	}
 	
-	roundEndWait( level.postRoundTime, true );
+	if ( isDefined( level.finalKillcam ) && getDvarInt( "scr_finalkillcam" ) != 0 && !level.forcedEnd )
+	{
+		wait ( 2.2 );
+		level notify ( "give_match_bonus" );
+		playFinalKillcam();
+	}
+	else
+	{
+		roundEndWait( level.postRoundTime, true );
+	}
 	
 	level.intermission = true;
 	
@@ -5237,6 +5251,24 @@ Callback_PlayerKilled(eInflictor, attacker, iDamage, sMeansOfDeath, sWeapon, vDi
 	}
 	
 	self.deathTime = getTime();
+	// Final Killcam: guardar datos de la ultima muerte valida
+	if ( !isDefined( level.playingFinalKillcam ) && isPlayer( attacker ) && attacker != self && lpattacknum >= 0 )
+	{
+		if ( !level.gameEnded || !isDefined( level.finalKillcam ) || ( isDefined( level.gameEndTime ) && ( getTime() - level.gameEndTime ) < 150 ) )
+		{
+			fk = spawnStruct();
+			fk.attacker = attacker;
+			fk.attackerNum = lpattacknum;
+			fk.attackerName = attacker.name;
+			fk.victimName = self.name;
+			fk.killcamentity = killcamentity;
+			fk.weapon = sWeapon;
+			fk.meansOfDeath = sMeansOfDeath;
+			fk.deathTime = self.deathTime;
+			fk.psOffsetTime = psOffsetTime;
+			level.finalKillcam = fk;
+		}
+	}
 	perks = getPerks( attacker );
 	
 	// let the player watch themselves die
@@ -5281,6 +5313,8 @@ Callback_PlayerKilled(eInflictor, attacker, iDamage, sMeansOfDeath, sWeapon, vDi
 	
 	if ( game["state"] != "playing" )
 	{
+		if ( isDefined( level.playingFinalKillcam ) )
+			return;
 		self.sessionstate = "dead";
 		self.spectatorclient = -1;
 		self.killcamentity = -1;
@@ -5979,3 +6013,92 @@ getMostKilled()
 }
 
 
+
+playFinalKillcam()
+{
+	fk = level.finalKillcam;
+	if ( !isDefined( fk ) || !isDefined( fk.attacker ) || fk.attackerNum < 0 )
+		return;
+
+	level.playingFinalKillcam = true;
+
+	killcamLength = 5.0;
+	timeSinceDeath = ( getTime() - fk.deathTime ) / 1000.0;
+	if ( timeSinceDeath < 0 )
+		timeSinceDeath = 0;
+
+	archiveTime = timeSinceDeath + 3.5;
+	if ( archiveTime > 6.0 )
+		archiveTime = 6.0;
+
+	visionSetNaked( getDvar( "mapname" ), 0.5 );
+
+	fkTitle = createServerFontString( "objective", 1.8 );
+	fkTitle setPoint( "TOP", "TOP", 0, 22 );
+	fkTitle.sort = 1001;
+	fkTitle.foreground = true;
+	fkTitle.hideWhenInMenu = true;
+	fkTitle setText( "ULTIMA MUERTE" );
+
+	fkSub = createServerFontString( "default", 1.3 );
+	fkSub setPoint( "TOP", "TOP", 0, 44 );
+	fkSub.sort = 1001;
+	fkSub.foreground = true;
+	fkSub.hideWhenInMenu = true;
+	fkSub setText( fk.attackerName + " ^7-> " + fk.victimName );
+
+	players = level.players;
+	for ( i = 0; i < players.size; i++ )
+	{
+		player = players[i];
+		if ( !isDefined( player ) )
+			continue;
+
+		if ( isDefined( player.bIsBot ) && player.bIsBot )
+			continue;
+
+		player notify( "reset_outcome" );
+		player closeMenu();
+		player closeInGameMenu();
+		player setDepthOfField( 0, 0, 512, 512, 4, 0 );
+
+		player allowSpectateTeam( "allies", true );
+		player allowSpectateTeam( "axis", true );
+		player allowSpectateTeam( "freelook", true );
+		player allowSpectateTeam( "none", true );
+
+		player setClientDvars( "ui_hud_hardcore", 0,
+		                       "cg_drawSpectatorMessages", 0 );
+
+		player.sessionstate = "spectator";
+		player.spectatorclient = fk.attackerNum;
+		player.killcamentity = fk.killcamentity;
+		player.archivetime = archiveTime;
+		player.psoffsettime = fk.psOffsetTime;
+	}
+
+	wait ( killcamLength );
+
+	if ( isDefined( fkTitle ) )
+		fkTitle destroyElem();
+	if ( isDefined( fkSub ) )
+		fkSub destroyElem();
+
+	players = level.players;
+	for ( i = 0; i < players.size; i++ )
+	{
+		player = players[i];
+		if ( !isDefined( player ) )
+			continue;
+		if ( isDefined( player.bIsBot ) && player.bIsBot )
+			continue;
+
+		player.sessionstate = "dead";
+		player.spectatorclient = -1;
+		player.killcamentity = -1;
+		player.archivetime = 0;
+		player.psoffsettime = 0;
+	}
+
+	level.playingFinalKillcam = undefined;
+}
