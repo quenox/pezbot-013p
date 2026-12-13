@@ -350,12 +350,16 @@ DeinitTargetables()
 // gets a target position
 GetTargetablePos()
 {
-    if(isdefined(self.targetables))
-    {
-        return self.targetables[randomint(self.targetables.size)] GetOrigin();
-    }
+    //if(isdefined(self.targetables))
+    //{
+    //    return self.targetables[randomint(self.targetables.size)] GetOrigin();
+    //}
 
-    return self GetEye(); 
+    if(isDefined(self.bIsBot) && self.bIsBot && isDefined(self.stance) && self.stance == "crouch")
+        return self.origin + (0, 0, 35);
+
+    eye = self GetEye();
+    return (eye[0], eye[1], self.origin[2] + ((eye[2] - self.origin[2]) * 0.82));
 }
 
 // resets a bot
@@ -2912,7 +2916,7 @@ PeZBOTMainLoop()
 							}
                             else
                             // 013p: tiempo de reaccion humano antes de disparar o lanzar utilidad
-                            if(self PezAI_CanFireNow())
+                            if(self PezAI_CanFireNow() && !self.bestTarget PezAI_IsSpawnProtected())
                             {
                                 // Revival 0.0.27-test: contextual tactical utility.
                                 if(!self PezAI_IsSpawnProtected() && self ShouldUseTacticalUtility(dist))
@@ -2925,15 +2929,10 @@ PeZBOTMainLoop()
                                     self thread ShootWeapon();
                                 }
                             }
-							
-							if(level.botbattlechatter)
-							{
-								self.speak = randomInt(180);
-								if(self.speak == 1)
-								{
-									self thread soundMPChatter();
-								}
-							}
+                            else
+                            {
+                                self StopShooting();
+                            }
                         }
   
                         dodgeInterval = randomintrange(750, 1250);
@@ -3642,8 +3641,14 @@ ShootWeapon()
         self.bShooting = false;
         return;
     }
+
+    if(isDefined(self.bestTarget) && (!isDefined(self.hasChopperTarget) || !self.hasChopperTarget) && self.bestTarget PezAI_IsSpawnProtected())
+    {
+        self.bShooting = false;
+        return;
+    }
   
-//  println("enter shoot");
+    //  println("enter shoot");
 
   self.pers["weapon"] = self.actualWeapon;
 
@@ -6551,6 +6556,8 @@ PezAI_ScanThreats(now)
             continue;
 
         dSq = DistanceSquared(self.origin, p.origin);
+        if(p PezAI_IsSpawnProtected())
+            dSq = dSq + 100000000.0;
 
         slot = candN;
         if(candN >= 6)
@@ -6645,12 +6652,15 @@ PezAI_ScanThreats(now)
         if(targetDist <= maxRange || targetDist < 350.0)
             vis = self PezAI_PlayerVisible(p, now);
 
+        isProt = p PezAI_IsSpawnProtected();
+
         if(vis)
         {
             score = score * 0.30;
             if(targetDist < 300.0)
                 score = score * 0.45;
-            anyVisible = true;
+            if(!isProt)
+                anyVisible = true;
         }
         else if(attacked)
         {
@@ -6669,6 +6679,9 @@ PezAI_ScanThreats(now)
 
         if(isDefined(p.health) && p.health < 45)
             score = score * 0.9;
+
+        if(isProt)
+            score = score + 100000.0;
 
         if(score < bestScore)
         {
@@ -6723,21 +6736,25 @@ PezAI_AimTick(now)
             // 013p: punteria frecuente a pecho superior/cabeza en skill alto
             if(skill >= 0.7 && tgtDist < 1200)
             {
-                headChance = 24;
+                headChance = 32;
                 if(skill >= 0.85)
-                    headChance = 38;
+                    headChance = 42;
+
+                headPos = tgt getEye() - (0,0,7);
+                if(isDefined(tgt.bIsBot) && tgt.bIsBot && isDefined(tgt.stance) && tgt.stance == "crouch")
+                    headPos = tgt.origin + (0,0,39);
 
                 if(isDefined(self.pezAimHeadUntil) && now < self.pezAimHeadUntil)
                 {
-                    targetPos = tgt getEye() - (0,0,6);
+                    targetPos = headPos;
                 }
                 else if(!isDefined(self.pezAimHeadNext) || now >= self.pezAimHeadNext)
                 {
                     if(randomInt(100) < headChance)
                     {
-                        self.pezAimHeadUntil = now + randomIntRange(320, 620);
-                        self.pezAimHeadNext = self.pezAimHeadUntil + randomIntRange(500, 1100);
-                        targetPos = tgt getEye() - (0,0,6);
+                        self.pezAimHeadUntil = now + randomIntRange(350, 600);
+                        self.pezAimHeadNext = self.pezAimHeadUntil + randomIntRange(450, 900);
+                        targetPos = headPos;
                     }
                     else
                     {
@@ -6776,7 +6793,7 @@ PezAI_AimTick(now)
             if(isDefined(self.pezLastSeenDisp))
                 drift = self.pezLastSeenDisp * (elapsed / 100.0) * 0.6;
 
-            targetPos = self.pezLastSeenPos + (0,0,48) + (drift[0], drift[1], 0);
+            targetPos = self.pezLastSeenPos + (0,0,34) + (drift[0], drift[1], 0);
             spread = spread + 1.2;
         }
         else
@@ -7064,8 +7081,10 @@ PezAI_RetreatTick()
     {
         // retirada combativa
         self.bFaceNearestEnemy = true;
-        if(self IsFacingAtTarget(self.bestTarget) && self PezAI_CanFireNow())
+        if(self IsFacingAtTarget(self.bestTarget) && self PezAI_CanFireNow() && !self.bestTarget PezAI_IsSpawnProtected())
             self thread ShootWeapon();
+        else
+            self StopShooting();
     }
     else
     {
@@ -7427,6 +7446,8 @@ PezAI_LegacyTargetTick()
 			    if(self IsEnemy(player) && isdefined(player.sessionstate) && player.sessionstate == "playing")
 			    {
 			        tempDist = DistanceSquared(self.origin, player.origin);
+                    if(player PezAI_IsSpawnProtected())
+                        tempDist = tempDist + 100000000.0;
 
     // Revival: cachea visibilidad/amenaza en esta pasada.
                     playerAttackedMe = self AttackedMe(player);
