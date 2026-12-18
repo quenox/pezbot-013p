@@ -96,13 +96,13 @@ init()
   	    thread MonitorPlayerMovement();
   	    thread UpdateSmokeList();
         thread DrawStaticWaypoints();
-        thread InitMapTurrets();
     }	
 
     //gemini sugerencia
     thread HookSniperDamage();
     thread MonitorHumanSnipers();
     thread DisableHelicopterHardpoint();
+    thread InitHumanExtraRpgAmmo();
     // fin gemini sugerencia
 
     // proteccion de aparicion para humanos y bots (ver PezAI_SpawnProtInit)
@@ -7632,8 +7632,8 @@ SniperCallback_PlayerDamage(eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDea
     }
     else if (isDefined(eAttacker) && isPlayer(eAttacker) && !IsHumanPlayer(eAttacker) && eAttacker != self)
     {
-        // Mantiene el dano de bala del bot constante simulando alcance efectivo de ADS
-        iDamage = self PezAI_CalcBotBulletDamage(eAttacker, iDamage, iDFlags, sMeansOfDeath, sWeapon, sHitLoc);
+        // Potenciador de balas SOLO para bots (compensa hipfire segun distancia, alcance y dispersion del arma)
+        iDamage = self PezAI_CalcBotBulletDamage(eAttacker, iDamage, sMeansOfDeath, sWeapon);
     }
 
     if(isDefined(self.bIsBot) && self.bIsBot && isDefined(eAttacker) && isPlayer(eAttacker) && eAttacker != self && self IsEnemy(eAttacker))
@@ -7664,9 +7664,8 @@ SniperCallback_PlayerDamage(eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDea
         self [[level.origCallbackPlayerDamage]](eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDeath, sWeapon, vPoint, vDir, sHitLoc, timeOffset);
 }
 
-// Mantiene el dano de las balas del bot constante (sin crecer ni reducirse por distancia),
-// expandiendo el alcance limite de PeZBOT_WeaponDefs.csv al equivalente de usar ADS.
-PezAI_CalcBotBulletDamage(bot, baseDamage, iDFlags, sMeansOfDeath, sWeapon, sHitLoc)
+// Calcula el multiplicador de dano para balas disparadas por bots (no afecta granadas, cuchillo ni humanos)
+PezAI_CalcBotBulletDamage(bot, baseDamage, sMeansOfDeath, sWeapon)
 {
     scale = getdvarFloat("svr_pezbots_botdmg_scale");
     if (scale <= 0.0 || !isDefined(sMeansOfDeath) || !isDefined(sWeapon))
@@ -7676,112 +7675,50 @@ PezAI_CalcBotBulletDamage(bot, baseDamage, iDFlags, sMeansOfDeath, sWeapon, sHit
     if (sMeansOfDeath != "MOD_RIFLE_BULLET" && sMeansOfDeath != "MOD_PISTOL_BULLET" && sMeansOfDeath != "MOD_HEAD_SHOT")
         return baseDamage;
 
-    // No alterar disparos que atraviesan paredes (penetracion)
-    penFlag = 4;
-    if (isDefined(level.iDFLAGS_PENETRATION))
-        penFlag = level.iDFLAGS_PENETRATION;
-    if (isDefined(iDFlags) && (iDFlags & penFlag))
+    dist = Distance(bot.origin, self.origin);
+
+    // A quemarropa (< 220u) el hipfire del bot ya es letal; no necesita bono extra
+    if (dist <= 220.0)
         return baseDamage;
 
-    weaponKey = sWeapon;
-    if (isDefined(bot.actualWeapon) && bot.actualWeapon != "")
-        weaponKey = bot.actualWeapon;
+    // 1. Factor de distancia normalizado (crece progresivamente entre 220u y 2000u)
+    distFactor = (dist - 220.0) / 1780.0;
+    if (distFactor > 1.25)
+        distFactor = 1.25;
 
-    // Distancia maxima configurada del arma + expansion equivalente a apuntar con mira (ADS)
+// 2. Factor de alcance efectivo del arma (leido desde PeZBOT_WeaponDefs.csv)
     engageRange = 1500.0;
     if (isDefined(bot.maxEngageRange) && bot.maxEngageRange > 0)
         engageRange = bot.maxEngageRange * 1.0;
 
-    adsMult = PezAI_GetWeaponADSRangeMult(weaponKey);
-    effectiveRange = engageRange * (1.0 + ((adsMult - 1.0) * (scale / 1.3)));
+    rangeFactor = engageRange / 1500.0;
+    if (rangeFactor < 0.6)
+        rangeFactor = 0.6;
+    if (rangeFactor > 1.6)
+        rangeFactor = 1.6;
 
-    dist = Distance(bot.origin, self.origin);
-
-    // Respeta el alcance efectivo expandido (ADS) del arma del bot
-    if (dist > effectiveRange)
-        return baseDamage;
-
-    // Normaliza ventajas de dano (Stopping Power / Juggernaut) para conservar el dano base real
-    perkMult = 1.0;
-    if (bot hasPerk("specialty_bulletdamage"))
-        perkMult = perkMult * 1.4;
-    if (self hasPerk("specialty_armorvest"))
-        perkMult = perkMult * 0.75;
-
-    isHeadshot = (sMeansOfDeath == "MOD_HEAD_SHOT" || (isDefined(sHitLoc) && (sHitLoc == "head" || sHitLoc == "helmet")));
-
-    zoneKey = "body";
-    if (isHeadshot)
-        zoneKey = "head";
-    dmgKey = weaponKey + "_" + zoneKey;
-
-    if (!isDefined(level.pezBotCloseDmg))
-        level.pezBotCloseDmg = [];
-
-    // A corta distancia (<= 220u) el motor no reduce el dano; se guarda como referencia constante
-    if (dist <= 220.0)
-    {
-        rawDmg = (baseDamage * 1.0) / perkMult;
-        if (!isDefined(level.pezBotCloseDmg[dmgKey]) || rawDmg > level.pezBotCloseDmg[dmgKey])
-            level.pezBotCloseDmg[dmgKey] = rawDmg;
-        return baseDamage;
-    }
-
-    // Dentro del alcance ADS efectivo, evita la caida de dano sin aumentarlo por encima del dano base
-    if (isDefined(level.pezBotCloseDmg[dmgKey]))
-        refRawDmg = level.pezBotCloseDmg[dmgKey];
-    else
-        refRawDmg = PezAI_GetWeaponCloseDamage(weaponKey, isHeadshot);
-
-    targetDamage = int((refRawDmg * perkMult) + 0.5);
-
-    if (targetDamage > baseDamage)
-        return targetDamage;
-
-    return baseDamage;
-}
-
-// Factor de expansion de alcance al simular uso de mira (ADS) segun clase de arma
-PezAI_GetWeaponADSRangeMult(sWeapon)
-{
-    if (IsAnySniperWeapon(sWeapon))
-        return 1.50; // Francotiradores: con mira cubren mucha mayor distancia
+    // 3. Factor de dispersion de cadera (hipfire) segun clase de arma
+    spreadFactor = 1.0;
     if (isSubStr(sWeapon, "saw") || isSubStr(sWeapon, "rpd") || isSubStr(sWeapon, "m60e4"))
-        return 1.40; // Ametralladoras ligeras: gran ganancia de control en ADS
-    if (isSubStr(sWeapon, "ak47") || isSubStr(sWeapon, "g3") || isSubStr(sWeapon, "m14") || isSubStr(sWeapon, "m4") || isSubStr(sWeapon, "g36c") || isSubStr(sWeapon, "m16") || isSubStr(sWeapon, "mp44"))
-        return 1.35; // Fusiles de asalto
-    if (isSubStr(sWeapon, "mp5") || isSubStr(sWeapon, "skorpion") || isSubStr(sWeapon, "uzi") || isSubStr(sWeapon, "ak74u") || isSubStr(sWeapon, "p90"))
-        return 1.25; // Subfusiles
-    if (isSubStr(sWeapon, "winchester") || isSubStr(sWeapon, "m1014"))
-        return 1.15; // Escopetas: ganancia minima por dispersion de perdigones
-
-    return 1.20; // Pistolas y otras armas
-}
-
-// Dano base de referencia a corta distancia por arma (respaldo si aun no hubo impacto cercano)
-PezAI_GetWeaponCloseDamage(sWeapon, isHeadshot)
-{
-    dmg = 30.0;
-
-    if (IsAnySniperWeapon(sWeapon))
-    {
-        if (isHeadshot)
-            return 105.0;
-        return 70.0;
-    }
-    else if (isSubStr(sWeapon, "m60e4") || isSubStr(sWeapon, "skorpion") || isSubStr(sWeapon, "deserteagle"))
-        dmg = 50.0;
-    else if (isSubStr(sWeapon, "rpd") || isSubStr(sWeapon, "ak47") || isSubStr(sWeapon, "g3") || isSubStr(sWeapon, "m14") || isSubStr(sWeapon, "m16") || isSubStr(sWeapon, "mp5") || isSubStr(sWeapon, "ak74u") || isSubStr(sWeapon, "beretta") || isSubStr(sWeapon, "usp") || isSubStr(sWeapon, "colt45"))
-        dmg = 40.0;
-    else if (isSubStr(sWeapon, "saw") || isSubStr(sWeapon, "m4") || isSubStr(sWeapon, "g36c") || isSubStr(sWeapon, "mp44") || isSubStr(sWeapon, "uzi") || isSubStr(sWeapon, "p90"))
-        dmg = 30.0;
+        spreadFactor = 1.45; // Ametralladoras ligeras: mucha dispersion de cadera + alto alcance
+    else if (IsAnySniperWeapon(sWeapon))
+        spreadFactor = 1.50; // Francotiradores sin mira (hipfire puro) + maximo alcance
+    else if (isSubStr(sWeapon, "ak47") || isSubStr(sWeapon, "g3") || isSubStr(sWeapon, "m14") || isSubStr(sWeapon, "m4") || isSubStr(sWeapon, "g36c") || isSubStr(sWeapon, "m16"))
+        spreadFactor = 1.15; // Fusiles de asalto
+    else if (isSubStr(sWeapon, "mp5") || isSubStr(sWeapon, "skorpion") || isSubStr(sWeapon, "uzi") || isSubStr(sWeapon, "ak74u") || isSubStr(sWeapon, "p90"))
+        spreadFactor = 0.85; // Subfusiles: poca dispersion de cadera y menor alcance
     else if (isSubStr(sWeapon, "winchester") || isSubStr(sWeapon, "m1014"))
-        dmg = 25.0;
+        spreadFactor = 0.70; // Escopetas: disenan para corta distancia
 
-    if (isHeadshot)
-        dmg = dmg * 1.4;
+    // Bono acumulado: mas distancia + mayor alcance + mayor dispersion = mayor compensacion
+    bonusMult = distFactor * rangeFactor * spreadFactor * 0.95 * scale;
+    finalDamage = int(baseDamage * (1.0 + bonusMult));
 
-    return dmg;
+    // Limite de seguridad para evitar que una pistola o SMG mate de 1 bala al cruzar el mapa
+    if (finalDamage > 160 && !IsAnySniperWeapon(sWeapon))
+        finalDamage = 160;
+
+    return finalDamage;
 }
 
 
@@ -8629,23 +8566,73 @@ PezAI_SpawnProtBlocks(sMeansOfDeath)
     return true;
 }
 
-
-InitMapTurrets()
+InitHumanExtraRpgAmmo()
 {
-    wait 0.5;
-    level.mapTurrets = [];
-    turrets = getEntArray("misc_turret", "classname");
-    if(!isDefined(turrets))
+    players = getentarray("player", "classname");
+    for (i = 0; i < players.size; i++)
+        players[i] thread WatchHumanExtraRpgAmmo();
+
+    for (;;)
+    {
+        level waittill("connected", player);
+        player thread WatchHumanExtraRpgAmmo();
+    }
+}
+
+WatchHumanExtraRpgAmmo()
+{
+    self endon("disconnect");
+
+    if (isDefined(self.humanRpgWatcherActive))
+        return;
+    self.humanRpgWatcherActive = true;
+
+    for (;;)
+    {
+        self waittill("spawned_player");
+        self thread ApplyHumanExtraRpgAmmo();
+    }
+}
+
+ApplyHumanExtraRpgAmmo()
+{
+    self endon("disconnect");
+    self endon("spawned_player");
+    self endon("death");
+
+    if (!IsHumanPlayer(self))
         return;
 
-    for(i = 0; i < turrets.size; i++)
+    wait 0.05;
+
+    if (!isDefined(self.sessionstate) || self.sessionstate != "playing" || !isAlive(self))
+        return;
+
+    if (!self hasWeapon("rpg_mp"))
     {
-        t = turrets[i];
-        // Filtra solo las SAW fijas agachadas; si quieres incluir stand/prone, quita este if
-        if(isDefined(t.weaponinfo) && t.weaponinfo == "saw_bipod_crouch_mp")
+        while (isDefined(level.inGracePeriod) && level.inGracePeriod && isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self))
         {
-            t.pezReservedBy = undefined;
-            level.mapTurrets[level.mapTurrets.size] = t;
+            if (self hasWeapon("rpg_mp"))
+                break;
+            wait 0.1;
         }
+    }
+
+    if (!self hasWeapon("rpg_mp"))
+        return;
+
+    self setWeaponAmmoClip("rpg_mp", 1);
+    self setWeaponAmmoStock("rpg_mp", 2);
+    extraRockets = 1;
+
+    while (extraRockets > 0 && isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self) && self hasWeapon("rpg_mp"))
+    {
+        stock = self getWeaponAmmoStock("rpg_mp");
+        if (stock < 2)
+        {
+            self setWeaponAmmoStock("rpg_mp", stock + 1);
+            extraRockets--;
+        }
+        wait 0.1;
     }
 }
