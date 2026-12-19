@@ -8353,24 +8353,26 @@ PezAI_SpawnProtOnSpawn()
 {
     self.pezSpawnProtUntil = 0;
 
-    shouldProtect = true;
     if(!isDefined(level.pezSpawnProtMs) || level.pezSpawnProtMs <= 0)
-        shouldProtect = false;
-    else if(isDefined(level.inPrematchPeriod) && level.inPrematchPeriod)
-        shouldProtect = false;
-    else if(!IsHumanPlayer(self) && isDefined(level.pezSpawnProtBots) && !level.pezSpawnProtBots)
-        shouldProtect = false;
-
-    if(!shouldProtect)
     {
         self notify("pez_spawnprot_grenades_end");
         self.pezSpawnProtWeaponsBlocked = false;
-        if(IsHumanPlayer(self) && isDefined(self.pezSpawnProtWeaponsDisabled) && self.pezSpawnProtWeaponsDisabled)
-        {
-            self.pezSpawnProtWeaponsDisabled = false;
-            if(!isDefined(self.disabledWeapon) || self.disabledWeapon == 0)
-                self enableWeapons();
-        }
+        return;
+    }
+
+    // primera aparicion de la ronda: todos estan congelados en el prematch
+    if(isDefined(level.inPrematchPeriod) && level.inPrematchPeriod)
+    {
+        self notify("pez_spawnprot_grenades_end");
+        self.pezSpawnProtWeaponsBlocked = false;
+        return;
+    }
+
+    // bots opcionales (svr_pezbots_spawnprotect_bots 0 = solo humanos)
+    if(!IsHumanPlayer(self) && isDefined(level.pezSpawnProtBots) && !level.pezSpawnProtBots)
+    {
+        self notify("pez_spawnprot_grenades_end");
+        self.pezSpawnProtWeaponsBlocked = false;
         return;
     }
 
@@ -8379,7 +8381,6 @@ PezAI_SpawnProtOnSpawn()
     if(IsHumanPlayer(self))
     {
         self.pezSpawnProtWeaponsBlocked = true;
-        self.pezSpawnProtWeaponsDisabled = false;
         self thread PezAI_SpawnProtHud();
         self thread PezAI_SpawnProtBlockGrenades();
     }
@@ -8490,7 +8491,8 @@ PezAI_IsSpawnProtected()
     return true;
 }
 
-// Bloquea todas las armas (incluyendo RPG-7, granadas, lanzagranadas, explosivos y cuchillo) durante la proteccion de aparicion.
+// Bloquea el disparo de todas las armas (incluyendo RPG-7, granadas, lanzagranadas y explosivos) poniendo su municion a 0
+// sin usar disableWeapons(), para que el arma siga visible y lista sin animacion al terminar la proteccion.
 PezAI_SpawnProtBlockGrenades()
 {
     self endon("disconnect");
@@ -8509,12 +8511,6 @@ PezAI_SpawnProtBlockGrenades()
     {
         self.pezSpawnProtWeaponsBlocked = false;
         return;
-    }
-
-    if(!isDefined(self.disabledWeapon) || self.disabledWeapon == 0)
-    {
-        self disableWeapons();
-        self.pezSpawnProtWeaponsDisabled = true;
     }
 
     savedWeapons = [];
@@ -8592,13 +8588,6 @@ PezAI_SpawnProtBlockGrenades()
                     self setWeaponAmmoStock(w, savedStock[i]);
                 }
             }
-        }
-
-        if(isDefined(self.pezSpawnProtWeaponsDisabled) && self.pezSpawnProtWeaponsDisabled)
-        {
-            self.pezSpawnProtWeaponsDisabled = false;
-            if(!isDefined(self.disabledWeapon) || self.disabledWeapon == 0)
-                self enableWeapons();
         }
 
         self.pezSpawnProtWeaponsBlocked = false;
