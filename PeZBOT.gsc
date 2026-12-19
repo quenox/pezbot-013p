@@ -3637,7 +3637,7 @@ ShootWeapon()
         return;
     }
 
-    if(self.state == "climb" || (isDefined(level.gameEnded) && level.gameEnded) || (isDefined(level.inPrematchPeriod) && level.inPrematchPeriod))
+    if(self.state == "climb" || self PezAI_IsSpawnProtected() || (isDefined(level.gameEnded) && level.gameEnded) || (isDefined(level.inPrematchPeriod) && level.inPrematchPeriod))
     {
         self.bShooting = false;
         return;
@@ -8353,21 +8353,33 @@ PezAI_SpawnProtOnSpawn()
 {
     self.pezSpawnProtUntil = 0;
 
+    shouldProtect = true;
     if(!isDefined(level.pezSpawnProtMs) || level.pezSpawnProtMs <= 0)
-        return;
+        shouldProtect = false;
+    else if(isDefined(level.inPrematchPeriod) && level.inPrematchPeriod)
+        shouldProtect = false;
+    else if(!IsHumanPlayer(self) && isDefined(level.pezSpawnProtBots) && !level.pezSpawnProtBots)
+        shouldProtect = false;
 
-    // primera aparicion de la ronda: todos estan congelados en el prematch
-    if(isDefined(level.inPrematchPeriod) && level.inPrematchPeriod)
+    if(!shouldProtect)
+    {
+        self notify("pez_spawnprot_grenades_end");
+        self.pezSpawnProtWeaponsBlocked = false;
+        if(IsHumanPlayer(self) && isDefined(self.pezSpawnProtWeaponsDisabled) && self.pezSpawnProtWeaponsDisabled)
+        {
+            self.pezSpawnProtWeaponsDisabled = false;
+            if(!isDefined(self.disabledWeapon) || self.disabledWeapon == 0)
+                self enableWeapons();
+        }
         return;
-
-    // bots opcionales (svr_pezbots_spawnprotect_bots 0 = solo humanos)
-    if(!IsHumanPlayer(self) && isDefined(level.pezSpawnProtBots) && !level.pezSpawnProtBots)
-        return;
+    }
 
     self.pezSpawnProtUntil = gettime() + level.pezSpawnProtMs;
     self thread PezAI_SpawnProtBlink();
     if(IsHumanPlayer(self))
     {
+        self.pezSpawnProtWeaponsBlocked = true;
+        self.pezSpawnProtWeaponsDisabled = false;
         self thread PezAI_SpawnProtHud();
         self thread PezAI_SpawnProtBlockGrenades();
     }
@@ -8478,7 +8490,7 @@ PezAI_IsSpawnProtected()
     return true;
 }
 
-// Bloquea el lanzamiento de granadas durante la proteccion de aparicion restaurando la municion al terminar.
+// Bloquea todas las armas (incluyendo RPG-7, granadas, lanzagranadas, explosivos y cuchillo) durante la proteccion de aparicion.
 PezAI_SpawnProtBlockGrenades()
 {
     self endon("disconnect");
@@ -8488,7 +8500,22 @@ PezAI_SpawnProtBlockGrenades()
     if(!IsHumanPlayer(self))
         return;
 
-    wait 0.05;
+    self.pezSpawnProtWeaponsBlocked = true;
+
+    if(!isDefined(self.sessionstate) || self.sessionstate != "playing" || !isAlive(self))
+        wait 0.05;
+
+    if(!isDefined(self.pezSpawnProtUntil) || gettime() >= self.pezSpawnProtUntil || !isDefined(self.sessionstate) || self.sessionstate != "playing" || !isAlive(self))
+    {
+        self.pezSpawnProtWeaponsBlocked = false;
+        return;
+    }
+
+    if(!isDefined(self.disabledWeapon) || self.disabledWeapon == 0)
+    {
+        self disableWeapons();
+        self.pezSpawnProtWeaponsDisabled = true;
+    }
 
     savedWeapons = [];
     savedClip = [];
@@ -8497,11 +8524,14 @@ PezAI_SpawnProtBlockGrenades()
     while(isDefined(self.pezSpawnProtUntil) && gettime() < self.pezSpawnProtUntil && isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self))
     {
         weapons = self getWeaponsList();
-        for(i = 0; i < weapons.size; i++)
+        if(isDefined(weapons))
         {
-            w = weapons[i];
-            if(w == "frag_grenade_mp" || w == "flash_grenade_mp" || w == "smoke_grenade_mp" || w == "concussion_grenade_mp" || isSubStr(w, "grenade_mp"))
+            for(i = 0; i < weapons.size; i++)
             {
+                w = weapons[i];
+                if(!isDefined(w) || w == "" || w == "none" || w == "radar_mp" || w == "airstrike_mp" || w == "helicopter_mp" || w == "briefcase_bomb_mp" || w == "briefcase_bomb_defuse_mp")
+                    continue;
+
                 clip = self getWeaponAmmoClip(w);
                 stock = self getWeaponAmmoStock(w);
 
@@ -8528,6 +8558,16 @@ PezAI_SpawnProtBlockGrenades()
                     {
                         savedClip[idx] += clip;
                         savedStock[idx] += stock;
+
+                        if(!isSubStr(w, "grenade_mp"))
+                        {
+                            maxClip = weaponClipSize(w);
+                            if(isDefined(maxClip) && maxClip > 0 && savedClip[idx] > maxClip)
+                            {
+                                savedStock[idx] += (savedClip[idx] - maxClip);
+                                savedClip[idx] = maxClip;
+                            }
+                        }
                     }
 
                     self setWeaponAmmoClip(w, 0);
@@ -8539,17 +8579,29 @@ PezAI_SpawnProtBlockGrenades()
         wait 0.05;
     }
 
-    if(isDefined(self) && isPlayer(self) && isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self))
+    if(isDefined(self) && isPlayer(self))
     {
-        for(i = 0; i < savedWeapons.size; i++)
+        if(isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self))
         {
-            w = savedWeapons[i];
-            if(self hasWeapon(w))
+            for(i = 0; i < savedWeapons.size; i++)
             {
-                self setWeaponAmmoClip(w, savedClip[i]);
-                self setWeaponAmmoStock(w, savedStock[i]);
+                w = savedWeapons[i];
+                if(self hasWeapon(w))
+                {
+                    self setWeaponAmmoClip(w, savedClip[i]);
+                    self setWeaponAmmoStock(w, savedStock[i]);
+                }
             }
         }
+
+        if(isDefined(self.pezSpawnProtWeaponsDisabled) && self.pezSpawnProtWeaponsDisabled)
+        {
+            self.pezSpawnProtWeaponsDisabled = false;
+            if(!isDefined(self.disabledWeapon) || self.disabledWeapon == 0)
+                self enableWeapons();
+        }
+
+        self.pezSpawnProtWeaponsBlocked = false;
     }
 }
 
@@ -8619,6 +8671,15 @@ ApplyHumanExtraRpgAmmo()
     }
 
     if (!self hasWeapon("rpg_mp"))
+        return;
+
+    // Espera a que termine la proteccion de aparicion y se restaure la municion antes de dar cohetes extra.
+    while ((self PezAI_IsSpawnProtected() || (isDefined(self.pezSpawnProtWeaponsBlocked) && self.pezSpawnProtWeaponsBlocked)) && isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self))
+    {
+        wait 0.05;
+    }
+
+    if (!isDefined(self.sessionstate) || self.sessionstate != "playing" || !isAlive(self) || !self hasWeapon("rpg_mp"))
         return;
 
     self setWeaponAmmoClip("rpg_mp", 1);
