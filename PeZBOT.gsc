@@ -377,10 +377,10 @@ GetTargetablePos()
     //}
 
     if(isDefined(self.bIsBot) && self.bIsBot && isDefined(self.stance) && self.stance == "crouch")
-        return self.origin + (0, 0, 35);
+        return self.origin + (0, 0, 28);
 
     eye = self GetEye();
-    return (eye[0], eye[1], self.origin[2] + ((eye[2] - self.origin[2]) * 0.72));
+    return (eye[0], eye[1], self.origin[2] + ((eye[2] - self.origin[2]) * 0.62));
 }
 
 // resets a bot
@@ -7095,12 +7095,12 @@ PezAI_AimTick(now)
             targetPos = tgt GetTargetablePos();
             tgtDist = Distance(self.origin, tgt.origin);
 
-            // Punteria ocasional a pecho superior/cabeza en skill alto
-            if(skill >= 0.7 && tgtDist < 950)
+            // Punteria muy rara a pecho superior/cabeza en skill alto
+            if(skill >= 0.75 && tgtDist < 950)
             {
-                headChance = 5;
+                headChance = 1;
                 if(skill >= 0.9)
-                    headChance = 9;
+                    headChance = 2;
 
                 headPos = tgt getEye() - (0,0,7);
                 if(isDefined(tgt.bIsBot) && tgt.bIsBot && isDefined(tgt.stance) && tgt.stance == "crouch")
@@ -7114,13 +7114,13 @@ PezAI_AimTick(now)
                 {
                     if(randomInt(100) < headChance)
                     {
-                        self.pezAimHeadUntil = now + randomIntRange(200, 350);
-                        self.pezAimHeadNext = self.pezAimHeadUntil + randomIntRange(1400, 2400);
+                        self.pezAimHeadUntil = now + randomIntRange(100, 180);
+                        self.pezAimHeadNext = self.pezAimHeadUntil + randomIntRange(4500, 7000);
                         targetPos = headPos;
                     }
                     else
                     {
-                        self.pezAimHeadNext = now + 700;
+                        self.pezAimHeadNext = now + 2200;
                     }
                 }
             }
