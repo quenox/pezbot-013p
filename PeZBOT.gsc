@@ -11,7 +11,7 @@ init()
 	if (getdvar("svr_pezbots_dewards") == "")			setdvar("svr_pezbots_dewards", 0);
 	if (getdvar("svr_pezbots_drawdebug") == "")		setdvar("svr_pezbots_drawdebug", 0);
 	if (getdvar("svr_pezbots_skill") == "")			setdvar("svr_pezbots_skill", 1.0);
-	if (getdvar("svr_pezbots_botdmg_scale") == "")	setdvar("svr_pezbots_botdmg_scale", 0.9);
+	if (getdvar("svr_pezbots_botdmg_scale") == "")	setdvar("svr_pezbots_botdmg_scale", 0.85);
 	if (getdvar("svr_pezbots_mode") == "")				setdvar("svr_pezbots_mode", "normal");
 	if (getdvar("svr_pezbots_WPDrawRange") == "")		setdvar("svr_pezbots_WPDrawRange", 1000);
 	if (getdvar("svr_pezbots_XPCheat") == "")			setdvar("svr_pezbots_XPCheat", 0);
