@@ -11,7 +11,7 @@ init()
 	if (getdvar("svr_pezbots_dewards") == "")			setdvar("svr_pezbots_dewards", 0);
 	if (getdvar("svr_pezbots_drawdebug") == "")		setdvar("svr_pezbots_drawdebug", 0);
 	if (getdvar("svr_pezbots_skill") == "")			setdvar("svr_pezbots_skill", 1.0);
-	if (getdvar("svr_pezbots_botdmg_scale") == "")	setdvar("svr_pezbots_botdmg_scale", 0.45);
+	if (getdvar("svr_pezbots_botdmg_scale") == "")	setdvar("svr_pezbots_botdmg_scale", 1.0);
 	if (getdvar("svr_pezbots_mode") == "")				setdvar("svr_pezbots_mode", "normal");
 	if (getdvar("svr_pezbots_WPDrawRange") == "")		setdvar("svr_pezbots_WPDrawRange", 1000);
 	if (getdvar("svr_pezbots_XPCheat") == "")			setdvar("svr_pezbots_XPCheat", 0);
@@ -423,44 +423,123 @@ BotSuicide(location)
 	self Suicide();
 }
 
-// resets a bot
 BotReset()
 {
     self notify("BotReset");
-  
+    self notify("BotMovementComplete");
+    self notify("BotClimbComplete");
+
+    if(isDefined(self.attachmentMover))
+    {
+        self unlink();
+        self.attachmentMover delete();
+        self.attachmentMover = undefined;
+    }
+
     self StopShooting();
     self BotGoal_ClearGoals();
-   
+
     self.state = "combat";
-	self.stance = "stand";
-  
+    self.stance = "stand";
+
     self.isBombCarrier = false;
     self.bombActionTimer = 0;
-	self.vMoveDirection = (0,1,0);
-	self.fMoveSpeed = 0.0;
-	self.bFaceNearestEnemy = true;
-	self.buggyBotCounter = 0;
-	self.lastOrigin = self.origin;
-	self.bIsBot = true;
-	self.bSpamAnims = false;
+    self.bPlantingBomb = false;
+    self.bMeleeAttacking = false;
+    self.vMoveDirection = (0,1,0);
+    self.vMoveTarget = undefined;
+    self.fMoveSpeed = 0.0;
+    self.fBaseMoveSpeed = 0.0;
+    self.bFaceNearestEnemy = true;
+    self.buggyBotCounter = 0;
+    self.lastOrigin = self.origin;
+    self.bIsBot = true;
+    self.bSpamAnims = false;
 
-	self.vObjectivePos = self.origin;
+    self.vObjectivePos = self.origin;
     self.bClampToGround = true;
-  
-	self.commandIssued = "-1";
-	self.bFollowTheLeader = false;
- 	self.bSuppressingFire = false;
-	self.leader = undefined;
-	self.currentStaticWp = -1;
-	self.vDodgeObjective = undefined;
-	self.flankSide = (randomIntRange(0,2) - 0.5) * 2.0;
-	self.fTargetMemory = gettime()-15000;
-	self.rememberedTarget = undefined;
-	self.iShouldCrouch = randomIntRange(0,2);
-  
+
+    self.commandIssued = "-1";
+    self.bFollowTheLeader = false;
+    self.bSuppressingFire = false;
+    self.bHoldPosition = false;
+    self.leader = undefined;
+    self.currentStaticWp = -1;
+    self.previousStaticWp = -1;
+    self.vDodgeObjective = undefined;
+    self.vRevivalMoveDirection = undefined;
+    self.vRevivalMoveTarget = undefined;
+    self.revivalPushTargetWp = -1;
+    self.revivalPushTargetUntil = 0;
+    self.revivalNearestWpCacheTime = undefined;
+    self.revivalCloserCacheTime = undefined;
+    self.pezCloserObjTime = undefined;
+    self.pezObjTime = undefined;
+    self.pezObjApplied = undefined;
+    self.pezObjFor = undefined;
+    self.concussionEndTime = 0;
+
+    self.flankSide = (randomIntRange(0,2) - 0.5) * 2.0;
+    self.fTargetMemory = gettime()-15000;
+    self.rememberedTarget = undefined;
+    self.iShouldCrouch = randomIntRange(0,2);
+
+    self.pezVisTime = undefined;
+    self.pezVisRes = undefined;
+    self.pezSepTick = 0;
+    self.pezSepDir = (0,0,0);
+    self.pezSepCount = 0;
+
     self PezAI_ResetTransient();
 
-    self SetAnim(self.weaponPrefix, self.stance, "walk");
+    // Anti-stuck real: si resetea repetidamente en el mismo punto, reposiciona al waypoint cercano o reaparece
+    nowReset = gettime();
+    if(isDefined(self.pezResetAnchorOrigin) && isDefined(self.pezLastResetTime) && (nowReset - self.pezLastResetTime) < 12000 && DistanceSquared(self.origin, self.pezResetAnchorOrigin) < 2304)
+    {
+        if(!isDefined(self.pezConsecutiveResets))
+            self.pezConsecutiveResets = 1;
+        self.pezConsecutiveResets++;
+    }
+    else
+    {
+        self.pezResetAnchorOrigin = self.origin;
+        self.pezConsecutiveResets = 1;
+    }
+    self.pezLastResetTime = nowReset;
+
+    if(self.pezConsecutiveResets >= 2 && isDefined(level.waypoints) && level.waypointCount > 0)
+    {
+        unstuckWp = GetNearestStaticWaypoint(self.origin);
+        if(isDefined(unstuckWp) && unstuckWp >= 0 && unstuckWp < level.waypointCount)
+        {
+            targetWp = unstuckWp;
+            // A partir del 3er reset seguido, salta a un hijo enlazado para salir del nodo problemático
+            if(self.pezConsecutiveResets >= 3 && isDefined(level.waypoints[unstuckWp].childCount) && level.waypoints[unstuckWp].childCount > 0)
+            {
+                pickChild = randomInt(level.waypoints[unstuckWp].childCount);
+                childIdx = level.waypoints[unstuckWp].children[pickChild];
+                if(isDefined(childIdx) && childIdx >= 0 && childIdx < level.waypointCount)
+                    targetWp = childIdx;
+            }
+
+            unstuckPos = level.waypoints[targetWp].origin;
+            if(self.pezConsecutiveResets < 4 && DistanceSquared(self.origin, unstuckPos) < (450 * 450))
+            {
+                self SetOrigin(unstuckPos);
+                self.lastOrigin = self.origin;
+                self.vObjectivePos = self.origin;
+            }
+            else if(self.pezConsecutiveResets >= 4)
+            {
+                self.pezConsecutiveResets = 0;
+                self.pezResetAnchorOrigin = undefined;
+                self Suicide();
+                return;
+            }
+        }
+    }
+
+    self SetAnim(self.weaponPrefix, self.stance, "craim");
 }
 
 // called when bot connects, restarts threads if they were stopped by disconnect
@@ -1796,15 +1875,17 @@ if(getDvar("svr_pezbots_useperks") == "1")
     perkRoll = randomInt(100);
 
     if(perkRoll < 20)
-        self setPerk("specialty_bulletdamage");       // Stopping Power - 20%
+        self.pezAssignedPerk = "specialty_bulletdamage";       // Stopping Power - 20%
     else if(perkRoll < 40)
-        self setPerk("specialty_armorvest");          // Juggernaut - 20%
+        self.pezAssignedPerk = "specialty_armorvest";          // Juggernaut - 20%
     else if(perkRoll < 60)
-        self setPerk("specialty_gpsjammer");          // UAV Jammer - 20%
+        self.pezAssignedPerk = "specialty_gpsjammer";          // UAV Jammer - 20%
     else if(perkRoll < 80)
-        self setPerk("specialty_explosivedamage");    // Sonic Boom - 20%
+        self.pezAssignedPerk = "specialty_explosivedamage";    // Sonic Boom - 20%
     else
-        self setPerk("specialty_bulletpenetration");  // Deep Impact - 20%
+        self.pezAssignedPerk = "specialty_bulletpenetration";  // Deep Impact - 20%
+
+    self setPerk(self.pezAssignedPerk);
 }
 
 // 013p: compensa la dispersion de cadera (hipfire) en skill medio/alto para acercarla al ADS humano
@@ -2603,7 +2684,7 @@ TryForwardPressure()
     if(self.revivalPushTargetWp >= 0 && self.revivalPushTargetWp < level.waypointCount && now < self.revivalPushTargetUntil)
     {
         targetPos = level.waypoints[self.revivalPushTargetWp].origin;
-        if(DistanceSquared(self.origin, targetPos) > (220 * 220))
+        if(DistanceSquared(self.origin, targetPos) > (220 * 220) && self AnyWaypointCloserToObjectiveThanMe(targetPos))
             targetValid = true;
     }
 
@@ -2676,7 +2757,12 @@ TryForwardPressure()
         self.revivalPushTargetUntil = now + randomIntRange(4500, 8000);
     }
 
+    // Evita quedarse con un destino que coincide con el origen tras SetObjectivePos
     self SetObjectivePos(level.waypoints[self.revivalPushTargetWp].origin);
+    if(DistanceSquared(self.origin, self.vObjectivePos) < (120 * 120))
+    {
+        self.vObjectivePos = level.waypoints[self.revivalPushTargetWp].origin;
+    }
     self PathToObjective();
     return true;
 }
@@ -2684,13 +2770,11 @@ TryForwardPressure()
 // Decide whether to follow static waypoints or path dynamically
 PathToObjective()
 {
-
     if(self IsStunned())
     {
         return;
     }
-    //dist = randomIntRange(300, 700);
-    //crouch when closer to objective, otherwise stand
+
     if(Distance(self.origin, self.vObjectivePos) < self.botCrouchObj && self.iShouldCrouch == 1)
     {
         self.stance = "crouch";
@@ -2699,24 +2783,32 @@ PathToObjective()
     {
         self.stance = "stand";
     }
-  
-    //waypoints are closer to our objective so path using waypoints
+
     if(isDefined(level.waypoints) && level.waypointCount > 0 && self AnyWaypointCloserToObjectiveThanMe(self.vObjectivePos))
-    { 
+    {
         if(self.currentStaticWp == -1)
         {
-            wpPos = level.waypoints[GetNearestStaticWaypoint(self.origin)].origin;
-      
+            nearestWp = GetNearestStaticWaypoint(self.origin);
+            if(nearestWp < 0)
+            {
+                self BotGoal_EnterGoal("DynWaypointFollowGoal");
+                return;
+            }
+
+            wpPos = level.waypoints[nearestWp].origin;
             wpPos = (wpPos[0], wpPos[1], self.origin[2]);
- 
-            distance = Distance(self.origin, wpPos);
-//          print3d(self.origin, "Distance: " + distance, (1,0,0), 2);
-            if(distance <= (self.fMoveSpeed+5.0)) //close enough to waypoint so start following
+            dist2D = Distance(self.origin, wpPos);
+
+            enterStaticDist = self.fMoveSpeed + 5.0;
+            if(enterStaticDist < 28.0)
+                enterStaticDist = 28.0;
+
+            if(dist2D <= enterStaticDist)
             {
                 self BotGoal_EnterGoal("StaticWaypointFollowGoal");
             }
-            else //too far from waypoint so move over to it
-            { 
+            else
+            {
                 self.vObjectivePos = wpPos;
                 self BotGoal_EnterGoal("DynWaypointFollowGoal");
             }
@@ -2838,9 +2930,26 @@ PeZBOTMainLoop()
 	    {
             self notify("BotMovementComplete");
             self notify("StopShooting");
+            self notify("BotClimbComplete");
+            if(isDefined(self.attachmentMover))
+            {
+                self unlink();
+                self.attachmentMover delete();
+                self.attachmentMover = undefined;
+            }
+            self BotGoal_ClearGoals();
             self.bShooting = false;
             self.bThrowingGrenade = false;
             self.bMeleeAttacking = false;
+            self.bSpamAnims = false;
+            self.state = "combat";
+            self.stance = "stand";
+            self.bClampToGround = true;
+            self.fMoveSpeed = 0.0;
+            self.fBaseMoveSpeed = 0.0;
+            self.vMoveTarget = undefined;
+            self.vRevivalMoveDirection = undefined;
+            self.vRevivalMoveTarget = undefined;
             self.pezWasDown = true;
             self freezecontrols(true);
 	        wait 0.05;
@@ -2951,9 +3060,9 @@ PeZBOTMainLoop()
                             }
                         }
   
-                        dodgeInterval = randomintrange(750, 1250);
-                        if(isDefined(level.pezSkill) && level.pezSkill >= 0.7)
-                            dodgeInterval = randomintrange(650, 1050);
+                        dodgeInterval = randomintrange(420, 720);
+                        if(isDefined(level.pezSkill) && level.pezSkill >= 0.6)
+                            dodgeInterval = randomintrange(320, 560);
                         canStrafeAgain = (!isDefined(self.pezStrafeUntil) || gettime() >= self.pezStrafeUntil);
                         if((self.currentGoal == "none" && canStrafeAgain) || (gettime()-self.dodgeTimer) > dodgeInterval || isdefined(self.vDodgeObjective))
                         {
@@ -2962,14 +3071,14 @@ PeZBOTMainLoop()
                             combatDist = distance(self.origin, self.bestTarget.origin);
 
                             // 013p: strafe lateral real en 1v1 cercano (sin depender de waypoints lejanos)
-                            if(isDefined(level.pezSmart) && level.pezSmart && level.pezSkill >= 0.5 && combatDist < 800 && self.state != "climb")
+                            if(isDefined(level.pezSmart) && level.pezSmart && level.pezSkill >= 0.5 && combatDist < 950 && self.state != "climb")
                             {
                                 if(!isDefined(self.pezStrafeDir))
                                 {
                                     if(randomInt(2) == 0) self.pezStrafeDir = 1.0;
                                     else self.pezStrafeDir = -1.0;
                                 }
-                                else if(randomInt(100) < 40)
+                                else if(randomInt(100) < 45)
                                 {
                                     self.pezStrafeDir = self.pezStrafeDir * -1.0;
                                 }
@@ -2979,29 +3088,31 @@ PeZBOTMainLoop()
                                 {
                                     fwd2D = VectorNormalize(toEnemy);
                                     lat2D = (fwd2D[1] * self.pezStrafeDir, (0.0 - fwd2D[0]) * self.pezStrafeDir, 0);
-                                    strafeTarget = self.origin + (lat2D * 75.0);
+                                    strafeDist = 105.0;
+                                    strafeTarget = self.origin + (lat2D * strafeDist);
                                     trStrafe = bulletTrace(self.origin + (0,0,32), strafeTarget + (0,0,32), false, self);
                                     if(trStrafe["fraction"] < 0.75)
                                     {
                                         self.pezStrafeDir = self.pezStrafeDir * -1.0;
                                         lat2D = lat2D * -1.0;
-                                        strafeTarget = self.origin + (lat2D * 85.0);
+                                        strafeDist = 115.0;
+                                        strafeTarget = self.origin + (lat2D * strafeDist);
                                         trStrafe = bulletTrace(self.origin + (0,0,32), strafeTarget + (0,0,32), false, self);
                                     }
 
                                     if(trStrafe["fraction"] >= 0.55)
                                     {
-                                        safeDist = 75.0;
+                                        safeDist = strafeDist;
                                         if(trStrafe["fraction"] < 1.0)
-                                            safeDist = (75.0 * trStrafe["fraction"]) - 16.0;
+                                            safeDist = (strafeDist * trStrafe["fraction"]) - 16.0;
                                         if(safeDist > 20.0)
                                         {
                                             strafeTarget = self.origin + (lat2D * safeDist);
                                             self.vDodgeObjective = undefined;
                                             self.vObjectivePos = strafeTarget;
                                             self BotGoal_ClearGoals();
-                                            self.pezStrafeUntil = gettime() + 450;
-                                            self BotMove(strafeTarget, self.botwalkspeed);
+                                            self.pezStrafeUntil = gettime() + 300;
+                                            self BotMove(strafeTarget, self.botwalkspeed * 1.15);
                                         }
                                     }
                                     else if(isDefined(level.waypoints) && level.waypointCount > 0)
@@ -3132,6 +3243,10 @@ PeZBOTMainLoop()
                             //use position of nearest waypoint to enemy so not as to go wandering off
                             //zombie mods probably want to just set the objective pos as self.bestTarget.origin so they can get into melee range
                             self PezAI_HuntBestTarget();
+		                }
+		                else
+		                {
+                            self TryForwardPressure();
 		                }
 		            }
  		            self TryPlayGame();
@@ -3293,6 +3408,10 @@ PeZBOTMainLoop()
                                 //zombie mods probably want to just set the objective pos as self.bestTarget.origin so they can get into melee range
                                 self PezAI_HuntBestTarget();
 		                    }
+		                    else
+		                    {
+                                self TryForwardPressure();
+		                    }
 			            }
 			        }
  		            self TryPlayGame();
@@ -3333,6 +3452,10 @@ PeZBOTMainLoop()
               //use position of nearest waypoint to enemy so not as to go wandering off
               //zombie mods probably want to just set the objective pos as self.bestTarget.origin so they can get into melee range
               self PezAI_HuntBestTarget();
+		        }
+		        else
+		        {
+              self TryForwardPressure();
 		        }
 		      }
 		      
@@ -3486,6 +3609,10 @@ PeZBOTMainLoop()
                                 //use position of nearest waypoint to enemy so not as to go wandering off
                                 //zombie mods probably want to just set the objective pos as self.bestTarget.origin so they can get into melee range
                                 self PezAI_HuntBestTarget();
+                            }
+                            else
+                            {
+                                self TryForwardPressure();
                             }
                         }
 			        }
@@ -3650,6 +3777,7 @@ StopShooting()
   self freezecontrols(true);
   self.bShooting = false;
   self.bThrowingGrenade = false;
+  self.pezCombatKeepWeaponUntil = 0;
 }
 
 PezAI_WaitStopShooting()
@@ -3690,13 +3818,10 @@ ShootWeapon()
         self.bShooting = false;
         return;
     }
-  
-    //  println("enter shoot");
 
   self.pers["weapon"] = self.actualWeapon;
 
   // 013p: si el arma real ya esta en la mano solo se rellena el cargador
-  // (antes: 5 llamadas nativas por cada rafaga y por bot)
   if(self GetCurrentWeapon() != self.pers["weapon"])
   {
     self giveweapon(self.pers["weapon"]);
@@ -3712,38 +3837,35 @@ ShootWeapon()
 
   if(isDefined(self.pers["weapon"]))
   {
-    // 013p: skill en cache (level.pezSkill = dvar svr_pezbots_skill limitado a 0..1)
     skill = level.pezSkill;
     
     self freezecontrols(false);
     self.bShooting = true;
 
-    // Rafagas cortas con pausa humana entre ellas
-    burstTime = 0.12 + (skill * 0.16);
-    if(isDefined(level.pezSmart) && level.pezSmart && skill >= 0.7 && isDefined(self.bestTarget))
+    // Rafagas mas sostenidas y pausas mas cortas
+    burstTime = 0.24 + (skill * 0.28);
+    if(isDefined(level.pezSmart) && level.pezSmart && isDefined(self.bestTarget))
     {
         tgtDistShoot = Distance(self.origin, self.bestTarget.origin);
-        if(tgtDistShoot < 900)
-            burstTime = 0.16 + (skill * 0.14);
+        if(tgtDistShoot < 700)
+            burstTime = 0.32 + (skill * 0.38);
+        else if(tgtDistShoot < 1300)
+            burstTime = 0.24 + (skill * 0.28);
         else
-            burstTime = 0.14 + (skill * 0.12);
+            burstTime = 0.18 + (skill * 0.22);
     }
     wait burstTime;
 
     self freezecontrols(true);
     self.bShooting = false;
 
-    pauseMs = randomIntRange(160, 280) + int((1.0 - skill) * 240.0);
+    pauseMs = randomIntRange(55, 110) + int((1.0 - skill) * 140.0);
     self.pezNextFireTime = gettime() + pauseMs;
-
-    if(self.state != "climb" && !self.bThrowingGrenade && isDefined(self.fMoveSpeed) && self.fMoveSpeed > 0)
-        self SetAnim(self.weaponPrefix, self.stance, "walk");
+    // Conserva el arma real entre rafagas para evitar TakeAllWeapons() constante
+    self.pezCombatKeepWeaponUntil = self.pezNextFireTime + 250;
   }
   
   self notify("StopShooting");
-  
-//  println("exit shoot");
-  
 }
 
 // noob hax, this just lets the test client jiggle happen for a bit so it can shoot
@@ -4077,6 +4199,12 @@ MonitorMovement()
 
     while(1)
     {
+        if(!isDefined(self.sessionstate) || self.sessionstate != "playing")
+        {
+            self SetAnim(self.weaponPrefix, self.stance, "craim");
+            return;
+        }
+
 	    // 013p: se eliminan moveDirection/forward/dot (no se usaban)
 	    dist = undefined;
         if(isdefined(self.bestTarget) && isdefined(self.bestTarget.origin)) dist = distance(self.bestTarget.origin, self.origin);
@@ -4118,19 +4246,25 @@ MonitorMovement()
     //shooting, keep moving actively like a human player
     if(self.bShooting)
     {
-        if(isDefined(level.pezSkill) && level.pezSkill >= 0.7 && isDefined(dist) && dist < 800)
-            self.fMoveSpeed = self.botwalkspeed * 0.65;
+        if(isDefined(level.pezSkill) && level.pezSkill >= 0.6 && isDefined(dist) && dist < 900)
+            self.fMoveSpeed = self.botwalkspeed * 1.05;
         else
-            self.fMoveSpeed = self.botwalkspeed * 0.55;
+            self.fMoveSpeed = self.botwalkspeed * 0.85;
+    }
+    else if(isDefined(self.pezStrafeUntil) && gettime() < self.pezStrafeUntil && self.stance != "crouch" && !(isDefined(self.pezRetreating) && self.pezRetreating) && !(isDefined(self.pezAmbushReactUntil) && gettime() < self.pezAmbushReactUntil))
+    {
+        self.fMoveSpeed = self.botwalkspeed * 1.15;
     }
 
-    if(!self.bThrowingGrenade)
+    keepCombatWeapon = (isDefined(self.pezCombatKeepWeaponUntil) && gettime() < self.pezCombatKeepWeaponUntil && self.state != "climb" && self.stance != "climb" && !self.bPlantingBomb);
+
+    if(!self.bThrowingGrenade && !keepCombatWeapon)
     {
     // 0.0.37-test: reconcilia la animacion con el desplazamiento horizontal real.
         currentAnimOrigin = self.origin;
         actualMoveDistance = Distance((currentAnimOrigin[0], currentAnimOrigin[1], 0), (previousAnimOrigin[0], previousAnimOrigin[1], 0));
 
-        if((newMoveType == "walk" || newMoveType == "run") && actualMoveDistance <= 1.0)
+        if((newMoveType == "walk" || newMoveType == "run") && (actualMoveDistance <= 1.5 || !isDefined(self.fMoveSpeed) || self.fMoveSpeed <= 0))
         {
             newMoveType = "craim";
         }
@@ -4167,17 +4301,18 @@ BotMoveThread()
   
   while(1)
   {
-    if(self IsStunned()/* || level.gameEnded || level.inPrematchPeriod*/)
+    if(!isDefined(self.sessionstate) || self.sessionstate != "playing" || !isDefined(self.vMoveTarget) || !isDefined(self.fMoveSpeed) || self.fMoveSpeed <= 0 || self IsStunned()/* || level.gameEnded || level.inPrematchPeriod*/)
     {
       self notify( "BotMovementComplete" );
       return;
     }
 	
     moveTarget = self.vMoveTarget;
-    distance = Distance(moveTarget, self.origin);
-    if(distance <= self.fMoveSpeed)
+    dist2D = Distance((moveTarget[0], moveTarget[1], 0), (self.origin[0], self.origin[1], 0));
+    absZ = abs(moveTarget[2] - self.origin[2]);
+    if(dist2D <= self.fMoveSpeed && absZ <= 64.0)
     {
-      self SetOrigin(moveTarget);
+      self SetOrigin((moveTarget[0], moveTarget[1], self.origin[2]));
       self PushOutOfPlayers();
       self notify( "BotMovementComplete" );
       return;
@@ -4276,6 +4411,12 @@ BotMoveThread()
       {
         self.vRevivalMoveDirection = targetMoveDirection;
         proposedMove = self.origin + (targetMoveDirection * self.fMoveSpeed);
+        fallbackTrace = bulletTrace(self.origin + (0,0,20), proposedMove + (0,0,20), false, self);
+        if(fallbackTrace["fraction"] < 1 && !isdefined(fallbackTrace["entity"]))
+        {
+          self notify( "BotMovementComplete" );
+          return;
+        }
       }
 
 //      self.attachmentMover.origin = proposedMove;
@@ -4480,146 +4621,143 @@ Clamp(min, a, max)
 // Genera waypoints dinamicos bordeando obstaculos hacia el objetivo.
 BuildDynWaypointList()
 {
+    self.dynWaypointCount = 0;
+    self.currDynWaypoint = 0;
 
-  self.dynWaypointCount = 0;
-  self.currDynWaypoint = 0;
-
-  from = self.origin + (0,0,30);
-//  direction = anglesToForward(self getplayerangles());
-  enemydirection = VectorNormalize(self.vObjectivePos - from);
-  direction = enemydirection;
-  distance = 30.0;
-  self.dynWaypointList = [];
-  bCanTurnToTarget = true; // if true we can turn to try go towards our target
-  maxWaypointCount = randomintrange(40, 60);
-  lastWallDirection = (1,0,0);
-  bValidLastWallDirection = false;
-  
-  while(self.dynWaypointCount < maxWaypointCount)
-  {
-    
-    //add a waypoint
-    self.dynWaypointList[self.dynWaypointCount] = ClampWpToGround(from);
-    self.dynWaypointCount++;
-  
-    trace = bulletTrace(from, from + (direction * distance), false, self);
-
-    enemydirection = VectorNormalize(self.vObjectivePos - from);
-    
-    //didnt hit keep moving
-    if(trace["fraction"] == 1)
+    from = self.origin + (0,0,30);
+    targetFlat = (self.vObjectivePos[0], self.vObjectivePos[1], from[2]);
+    if(DistanceSquared(targetFlat, from) < 1.0)
     {
-      from = trace["position"];
-      
-      //move towards target
-      if(bCanTurnToTarget)
-      {
-        direction = enemydirection;
-        bValidLastWallDirection = false;
-      }
-      else //see if we need to keep following wall
-      {
-        //try keep following wall
-        if(bValidLastWallDirection)
-        {
-          //trace
-          trace = bulletTrace(from, from + (lastWallDirection * distance * 2.0), false, self);
-          
-          //wall no longer there, head that way
-          if(trace["fraction"] == 1)
-          {
-            direction = lastWallDirection;
-            from = trace["position"];
-            dot = vectorDot(enemydirection, direction);
-            if(dot > 0.5)
-            {
-              bCanTurnToTarget = true;
-            }
-            bValidLastWallDirection = false;
-          }
-        }
-        else //still next to wall keep going straight ahead
-        {
-          bCanTurnToTarget = false;
-        }
-      }
+        self.dynWaypointList = [];
+        self.dynWaypointList[0] = ClampWpToGround(from);
+        self.dynWaypointCount = 1;
+        return true;
     }
-    else // hit something, navigate around it
-    {
-      //dont turn to target we need to navigate around collision    
-      bCanTurnToTarget = false;
-      
-      //get collision normal and position    
-      colNormal = trace["normal"];
-      colPos = trace["position"];
-        
-      //move out from collision
-//      from = colPos + (colNormal * 20.0);
-      from = colPos + (VectorNormalize(VectorSmooth(direction * -1.0, colNormal, 0.5)) * 20.0); //normals are dodgy, especially on corrigated iron, use a fake normal
-      
-      tanDirection = VectorCross(direction * -1.0, (0,0,1));
-      //tanDirection = VectorCross(colNormal, (0,0,1));
 
-      //we were already traveling along a wall, pick tangent direction that keeps us going forwards
-      if(bValidLastWallDirection)
-      {
-        dot = vectordot(lastWallDirection * -1.0, tanDirection);
-        
-        if(dot < 0)
-        {
-          tanDirection = tanDirection * -1.0;
-        }
-        
-        lastWallDirection = colNormal * -1.0;
-        bValidLastWallDirection = true;
-        direction = tanDirection;
-      }
-      else //choose direction that best matches target dir
-      {
-        dot = vectordot(enemydirection, tanDirection);
-        
-        if(dot < 0)
-        {
-          tanDirection = tanDirection * -1.0;
-        }
-        
-        lastWallDirection = colNormal * -1.0;
-        bValidLastWallDirection = true;
-        direction = tanDirection;
-      }
-    }
-   
-    //end of waypoint list
-    if(Distance(self.vObjectivePos, from) <= (distance+5.0))
+    enemydirection = VectorNormalize(targetFlat - from);
+    direction = enemydirection;
+    distance = 30.0;
+    self.dynWaypointList = [];
+    bCanTurnToTarget = true;
+    maxWaypointCount = randomintrange(40, 60);
+    lastWallDirection = (1,0,0);
+    bValidLastWallDirection = false;
+
+    while(self.dynWaypointCount < maxWaypointCount)
     {
-      if(self.dynWaypointCount < maxWaypointCount)
-      {
         self.dynWaypointList[self.dynWaypointCount] = ClampWpToGround(from);
         self.dynWaypointCount++;
-      }
-      return true;
+
+        trace = bulletTrace(from, from + (direction * distance), false, self);
+
+        targetFlat = (self.vObjectivePos[0], self.vObjectivePos[1], from[2]);
+        enemydirection = VectorNormalize(targetFlat - from);
+
+        if(trace["fraction"] == 1)
+        {
+            from = trace["position"];
+
+            if(bCanTurnToTarget)
+            {
+                direction = enemydirection;
+                bValidLastWallDirection = false;
+            }
+            else if(bValidLastWallDirection)
+            {
+                trace = bulletTrace(from, from + (lastWallDirection * distance * 2.0), false, self);
+                if(trace["fraction"] == 1)
+                {
+                    direction = lastWallDirection;
+                    from = trace["position"];
+                    dot = vectorDot(enemydirection, direction);
+                    if(dot > 0.5)
+                        bCanTurnToTarget = true;
+                    bValidLastWallDirection = false;
+                }
+            }
+        }
+        else
+        {
+            bCanTurnToTarget = false;
+            colNormal = trace["normal"];
+            colPos = trace["position"];
+            from = colPos + (VectorNormalize(VectorSmooth(direction * -1.0, colNormal, 0.5)) * 20.0);
+
+            tanDirection = VectorCross(direction * -1.0, (0,0,1));
+
+            if(bValidLastWallDirection)
+            {
+                if(vectordot(lastWallDirection * -1.0, tanDirection) < 0)
+                    tanDirection = tanDirection * -1.0;
+            }
+            else
+            {
+                if(vectordot(enemydirection, tanDirection) < 0)
+                    tanDirection = tanDirection * -1.0;
+            }
+
+            lastWallDirection = colNormal * -1.0;
+            bValidLastWallDirection = true;
+            direction = tanDirection;
+        }
+
+        // fin en distancia 2D (no 3D con el offset Z=+30)
+        if(Distance((self.vObjectivePos[0], self.vObjectivePos[1], 0), (from[0], from[1], 0)) <= (distance + 5.0))
+        {
+            if(self.dynWaypointCount < maxWaypointCount)
+            {
+                self.dynWaypointList[self.dynWaypointCount] = ClampWpToGround(from);
+                self.dynWaypointCount++;
+            }
+            return true;
+        }
     }
-    
-  }
-    
-  return true;
+
+    return true;
 }
 
 // Dynamic waypoint follow goal, follows a dynamically generated list of waypoints
 BotGoal_DynWaypointFollowGoal()
 {
-  self endon ( "DynWaypointFollowGoalComplete" );
-	self endon( "disconnect" );
-	self endon("killed_player");
-  
-  //build waypoint list
+  self endon("DynWaypointFollowGoalComplete");
+  self endon("disconnect");
+  self endon("killed_player");
+
   self BuildDynWaypointList();
-  
+
+  if(!isDefined(self.dynWaypointCount) || self.dynWaypointCount <= 0)
+  {
+    self.currentGoal = "none";
+    self notify("DynWaypointFollowGoalComplete");
+    return;
+  }
+
+  lastIdx = -1;
+  bestDist = 999999.0;
+  noProgressTicks = 0;
+
+  walkSpeed = self.botwalkspeed;
+  if(!isDefined(walkSpeed) || walkSpeed <= 0)
+    walkSpeed = 6.0;
+
+  // Inicia el movimiento desde el primer waypoint para evitar quedarse parado tras spawn o BotReset
+  if(self.currDynWaypoint >= 0 && self.currDynWaypoint < self.dynWaypointCount)
+  {
+    startWp = (self.dynWaypointList[self.currDynWaypoint][0], self.dynWaypointList[self.currDynWaypoint][1], self.origin[2]);
+    self BotMove(startWp, walkSpeed);
+  }
+
   while(1)
   {
+    if(!isDefined(self.sessionstate) || self.sessionstate != "playing" || self.currDynWaypoint < 0 || self.currDynWaypoint >= self.dynWaypointCount)
+    {
+      self.currentGoal = "none";
+      self notify("DynWaypointFollowGoalComplete");
+      return;
+    }
+
     tempWp = (self.dynWaypointList[self.currDynWaypoint][0], self.dynWaypointList[self.currDynWaypoint][1], self.origin[2]);
 
-    //prevent enemy facing (mantener mira hacia amenaza cercana aunque aun este girando)
     closeThreat = (isDefined(self.bestTarget) && isDefined(self.bestTarget.sessionstate) && self.bestTarget.sessionstate == "playing" && (DistanceSquared(self.origin, self.bestTarget.origin) < 67600 || self AttackedMe(self.bestTarget)));
     if(self CanSeeTarget() || closeThreat)
     {
@@ -4628,40 +4766,70 @@ BotGoal_DynWaypointFollowGoal()
     else
     {
       self.bFaceNearestEnemy = false;
-      //face movement direction        
-      self SetBotAngles(vectorToAngles(VectorNormalize(VectorSmooth(anglesToForward(self getplayerangles()), VectorNormalize(tempWp-self.origin), 0.14))));
+      self SetBotAngles(vectorToAngles(VectorNormalize(VectorSmooth(anglesToForward(self getplayerangles()), VectorNormalize(tempWp - self.origin), 0.14))));
     }
-    
+
     distToWp = Distance(tempWp, self.origin);
 
-    if(distToWp <= (self.fMoveSpeed+5.0))
+    if(lastIdx != self.currDynWaypoint)
+    {
+      lastIdx = self.currDynWaypoint;
+      bestDist = distToWp;
+      noProgressTicks = 0;
+    }
+    else if(distToWp < (bestDist - 2.0))
+    {
+      bestDist = distToWp;
+      noProgressTicks = 0;
+    }
+    else
+    {
+      noProgressTicks++;
+      if(noProgressTicks >= 16)
+      {
+        self.revivalPushTargetWp = -1;
+        self.revivalPushTargetUntil = 0;
+        self.currentGoal = "none";
+        self notify("DynWaypointFollowGoalComplete");
+        return;
+      }
+    }
+
+    moveThresh = self.fMoveSpeed;
+    if(!isDefined(moveThresh) || moveThresh <= 0)
+      moveThresh = walkSpeed;
+
+    if(distToWp <= (moveThresh + 5.0))
     {
       self.currDynWaypoint++;
-      
+
       if(self.currDynWaypoint >= self.dynWaypointCount)
       {
         self.currentGoal = "none";
-        self notify ( "DynWaypointFollowGoalComplete" );
+        self notify("DynWaypointFollowGoalComplete");
+        return;
       }
       else
       {
         tempWp = (self.dynWaypointList[self.currDynWaypoint][0], self.dynWaypointList[self.currDynWaypoint][1], self.origin[2]);
-       
-          self BotMove(tempWp, self.botwalkspeed);
-
+        self BotMove(tempWp, walkSpeed);
       }
     }
-	
+    else if(!isDefined(self.fMoveSpeed) || self.fMoveSpeed <= 0 || !isDefined(self.vMoveTarget))
+    {
+      self BotMove(tempWp, walkSpeed);
+    }
+
     if(level.botbattlechatter && self.pers["team"] == "axis")
-	{
-	    self.throwg = randomInt(1000);
-	    if(self.throwg == 74)
-	    {
-		    self thread soundIdleChatter();
-			self.throwg = [];
-	    }
-	}
-    //draw waypointlist
+    {
+      self.throwg = randomInt(1000);
+      if(self.throwg == 74)
+      {
+        self thread soundIdleChatter();
+        self.throwg = [];
+      }
+    }
+
     self DrawDynWaypointList();
     wait 0.05;
   }
@@ -5123,16 +5291,11 @@ BotGoal_StaticWaypointFollowGoal()
   revivalProgressWp = -1;
   revivalProgressDist = 999999.0;
   revivalNoProgressTicks = 0;
+  entryMoveStarted = false;
 
   while(1)
   {
-    //get waypoint nearest to ourselves
-    if(self.currentStaticWp == -1)
-    {
-      self.currentStaticWp = GetNearestStaticWaypoint(self.origin);
-    }
-
-    if(!isDefined(self.currentStaticWp) || self.currentStaticWp < 0 || self.currentStaticWp >= level.waypointCount)
+    if(!isDefined(self.sessionstate) || self.sessionstate != "playing")
     {
       self.currentGoal = "none";
       self.currentStaticWp = -1;
@@ -5140,6 +5303,25 @@ BotGoal_StaticWaypointFollowGoal()
       self notify("StaticWaypointFollowGoalComplete");
       return;
     }
+
+    //get waypoint nearest to ourselves
+    if(self.currentStaticWp == -1)
+    {
+      self.currentStaticWp = GetNearestStaticWaypoint(self.origin);
+    }
+
+    if(!isdefined(self.currentStaticWp) || self.currentStaticWp < 0 || self.currentStaticWp >= level.waypointCount)
+        {
+          self.revivalPushTargetWp = -1;
+          self.revivalPushTargetUntil = 0;
+          self.pezPath = undefined;
+          self.pezPathGoal = -1;
+          self.currentGoal = "none";
+          self.currentStaticWp = -1;
+          self.previousStaticWp = -1;
+          self notify("StaticWaypointFollowGoalComplete");
+          return;
+        }
 
     //get waypoint pos
     tempWp = level.waypoints[self.currentStaticWp].origin;
@@ -5181,6 +5363,21 @@ BotGoal_StaticWaypointFollowGoal()
 
     //clamp to xz plane
     distToWp = Distance((tempWp[0], tempWp[1], self.origin[2]), self.origin);
+
+    // Fix zona muerta (5..28u): al entrar, moverse hacia el waypoint inicial si aun no se ha alcanzado
+    if(!entryMoveStarted)
+    {
+      entryMoveStarted = true;
+      if(self.state != "climb" && distToWp > (self.fMoveSpeed + 5.0))
+      {
+        self BotMove(tempWp, self.botwalkspeed);
+        revivalProgressWp = self.currentStaticWp;
+        revivalProgressDist = distToWp;
+        revivalNoProgressTicks = 0;
+        wait 0.1;
+        continue;
+      }
+    }
 
     // Revival: recuperacion de atasco sin teletransporte; penaliza el enlace fallido y re-resuelve.
     if(self.state != "climb")
@@ -5229,6 +5426,10 @@ BotGoal_StaticWaypointFollowGoal()
         }
         else
         {
+          self.revivalPushTargetWp = -1;
+          self.revivalPushTargetUntil = 0;
+          self.pezPath = undefined;
+          self.pezPathGoal = -1;
           self.currentGoal = "none";
           self.currentStaticWp = -1;
           self.previousStaticWp = -1;
@@ -5245,6 +5446,15 @@ BotGoal_StaticWaypointFollowGoal()
       revivalProgressWp = self.currentStaticWp;
       revivalProgressDist = distToWp;
       revivalNoProgressTicks = 0;
+    }
+
+    // Si BotMoveThread se corto antes de llegar (por colision o fMoveSpeed == 0), reintenta avanzar
+    if(self.state != "climb" && distToWp > (self.fMoveSpeed + 5.0) && (!isDefined(self.fMoveSpeed) || self.fMoveSpeed <= 0 || !isDefined(self.vMoveTarget)))
+    {
+      walkSpeedStatic = self.botwalkspeed;
+      if(!isDefined(walkSpeedStatic) || walkSpeedStatic <= 0)
+        walkSpeedStatic = 6.0;
+      self BotMove(tempWp, walkSpeedStatic);
     }
 
     if(distToWp <= (self.fMoveSpeed+5.0))
@@ -5280,6 +5490,10 @@ BotGoal_StaticWaypointFollowGoal()
 
         if(!isdefined(self.currentStaticWp) || self.currentStaticWp < 0 || self.currentStaticWp >= level.waypointCount)
         {
+          self.revivalPushTargetWp = -1;
+          self.revivalPushTargetUntil = 0;
+          self.pezPath = undefined;
+          self.pezPathGoal = -1;
           self.currentGoal = "none";
           self.currentStaticWp = -1;
           self.previousStaticWp = -1;
@@ -5371,6 +5585,8 @@ BotClimb(_vMoveTarget, _fMoveSpeed)
 
         wait 0.05;
         self.state = "combat";
+        self.stance = "stand";
+        self.bClampToGround = true;
         self.fMoveSpeed = 4.5;
         self SetAnim(self.weaponPrefix, "stand", "walk");
         self freezecontrols(true);
@@ -5392,7 +5608,7 @@ BotClimb(_vMoveTarget, _fMoveSpeed)
 PezAI_CleanupClimbMover(mover, wpTarget)
 {
     self endon("BotClimbComplete");
-    self common_scripts\utility::waittill_any("killed_player", "disconnect");
+    self common_scripts\utility::waittill_any("killed_player", "death", "BotReset", "disconnect");
 
     if(isDefined(self))
     {
@@ -6260,8 +6476,10 @@ PezAI_InitBotState()
     self.pezRetreatUntil = 0;
     self.pezRetreatCooldown = 0;
     self.pezRetreatHolding = false;
-    self.pezRetreatFrac = randomFloatRange(0.28, 0.45);
-    self.pezNeverRetreat = (randomInt(100) < 20);
+    self.pezRetreatFrac = randomFloatRange(0.20, 0.32);
+    self.pezNeverRetreat = (randomInt(100) < 55);
+    self.pezLastJitterTime = 0;
+    self.pezCombatKeepWeaponUntil = 0;
     self.pezLastHealth = self.health;
     self.pezLastHurtTime = 0;
 
@@ -6319,16 +6537,63 @@ PezAI_OnRespawn()
 {
     now = gettime();
 
+    self notify("BotMovementComplete");
+    self notify("BotClimbComplete");
+    if(isDefined(self.attachmentMover))
+    {
+        self unlink();
+        self.attachmentMover delete();
+        self.attachmentMover = undefined;
+    }
+
     self StopShooting();
     self BotGoal_ClearGoals();
+
+    self.state = "combat";
+    self.stance = "stand";
+    self.bClampToGround = true;
+    self.bFaceNearestEnemy = true;
     self.previousStaticWp = -1;
     self.bombActionTimer = 0;
     self.bPlantingBomb = false;
+    self.bMeleeAttacking = false;
+    self.bSpamAnims = false;
+    self.bFollowTheLeader = false;
+    self.bHoldPosition = false;
+    self.bSuppressingFire = false;
+    self.vMoveTarget = undefined;
+    self.fMoveSpeed = 0.0;
+    self.fBaseMoveSpeed = 0.0;
+    self.pezVisTime = undefined;
+    self.pezVisRes = undefined;
+    self.pezSepTick = 0;
+    self.pezSepDir = (0,0,0);
+    self.pezSepCount = 0;
+    self.buggyBotCounter = 0;
+    self.pezConsecutiveResets = 0;
+    self.pezResetAnchorOrigin = undefined;
+    self.pezLastResetTime = 0;
+    self.lastOrigin = self.origin;
+    self.vObjectivePos = self.origin;
+    self.vDodgeObjective = undefined;
     self.vRevivalMoveDirection = undefined;
     self.vRevivalMoveTarget = undefined;
     self.pezPath = undefined;
     self.pezPathGoal = -1;
     self.bestTarget = undefined;
+
+    // evita recordar un enemigo visto antes de morir o quedar aturdido tras reaparecer
+    self.fTargetMemory = now - 15000;
+    self.rememberedTarget = undefined;
+    self.concussionEndTime = 0;
+
+    // limpia caches de waypoints de la vida anterior
+    self.revivalNearestWpCacheTime = undefined;
+    self.revivalCloserCacheTime = undefined;
+    self.pezCloserObjTime = undefined;
+    self.pezObjTime = undefined;
+    self.pezObjApplied = undefined;
+    self.pezObjFor = undefined;
 
     self.revivalSpawnOrigin = self.origin;
     self.revivalSpawnTime = now;
@@ -6343,20 +6608,17 @@ PezAI_OnRespawn()
     self.revivalLastAttackerPos = undefined;
     self.revivalLastAttackerTime = 0;
 
-    // si murio trepando una escalera no debe seguir en estado "climb"
-    if(self.state == "climb")
-    {
-        self.state = "combat";
-        self.bClampToGround = true;
-    }
-
     self.flankSide = (randomIntRange(0,2) - 0.5) * 2.0;
     self.iShouldCrouch = randomIntRange(0,2);
+
+    if(isDefined(self.pezAssignedPerk) && getDvar("scr_game_perks") == "1" && getDvar("svr_pezbots_useperks") == "1")
+        self setPerk(self.pezAssignedPerk);
 
     if(isDefined(level.pezSkill) && level.pezSkill >= 0.5)
         self setPerk("specialty_bulletaccuracy");
 
     self PezAI_InitBotState();
+    self SetAnim(self.weaponPrefix, self.stance, "craim");
 }
 
 // Cuenta companeros activos (excluye al propio bot).
@@ -6511,12 +6773,12 @@ PezAI_NoteSighting(tgt, now)
         self.pezAcqTarget = tgt;
         self.pezAcquireTime = now;
 
-        // Reaccion humana equilibrada (~220-320 ms visual, ~200-290 ms bajo fuego)
-        react = randomIntRange(220, 320) + int((1.0 - level.pezSkill) * 340.0);
+        // Reaccion rapida en skill alto (~80-150 ms visual, ~50-130 ms bajo fuego)
+        react = randomIntRange(80, 150) + int((1.0 - level.pezSkill) * 220.0);
         if(self AttackedMe(tgt))
-            react = int(react * 0.85);
+            react = int(react * 0.65);
         if(isDefined(self.pezShotFromBehindTime) && (now - self.pezShotFromBehindTime) < 1000)
-            react = randomIntRange(200, 290) + int((1.0 - level.pezSkill) * 250.0);
+            react = randomIntRange(70, 130) + int((1.0 - level.pezSkill) * 160.0);
         self.pezReactMs = react;
     }
 
@@ -6730,8 +6992,8 @@ PezAI_ScanThreats(now)
         attacked = self AttackedMe(p);
         vis = false;
 
-        // Oido tactico: detecta disparos cercanos (< 950u, humanos y bots) o movimiento cercano (< 320u)
-        if(level.pezSkill >= 0.5 && (targetDist <= maxRange || targetDist < 320.0))
+        // Oido tactico: detecta disparos cercanos (< 1600u, humanos y bots) o movimiento cercano (< 420u)
+        if(level.pezSkill >= 0.5 && (targetDist <= maxRange || targetDist < 420.0))
         {
             pIsFiring = false;
             if(isDefined(p.bIsBot) && p.bIsBot)
@@ -6739,8 +7001,8 @@ PezAI_ScanThreats(now)
             else
                 pIsFiring = p AttackButtonPressed();
 
-            isShootingNear = (targetDist < 950.0 && pIsFiring);
-            isMovingNear = (targetDist < 320.0 && isDefined(p.fVelSquared) && p.fVelSquared > 16.0);
+            isShootingNear = (targetDist < 1600.0 && pIsFiring);
+            isMovingNear = (targetDist < 420.0 && isDefined(p.fVelSquared) && p.fVelSquared > 16.0);
             if(isShootingNear || isMovingNear)
             {
                 if(!isDefined(self.pezHeardTime))
@@ -6749,7 +7011,7 @@ PezAI_ScanThreats(now)
             }
         }
 
-        if(targetDist <= maxRange || targetDist < 350.0)
+        if(targetDist <= maxRange || targetDist < 420.0)
             vis = self PezAI_PlayerVisible(p, now);
 
         isProt = p PezAI_IsSpawnProtected();
@@ -6818,27 +7080,27 @@ PezAI_AimTick(now)
     {
         targetPos = level.chopper.position + (0,0,-15);
         self.hasChopperTarget = false;
-        spread = 1.0;
+        spread = 0.5;
     }
     else
     {
         tgt = self.bestTarget;
         vis = self PezAI_PlayerVisible(tgt, now);
 
-        // base con ligera dispersion natural incluso en skill 1.0
-        spread = 1.4 + ((1.0 - skill) * 5.0);
+        // Dispersion angular reducida (el hipfire nativo de CoD4 ya aporta dispersion real)
+        spread = 0.45 + ((1.0 - skill) * 2.6);
 
         if(vis)
         {
             targetPos = tgt GetTargetablePos();
             tgtDist = Distance(self.origin, tgt.origin);
 
-            // 013p: punteria ocasional a pecho superior/cabeza en skill alto
-            if(skill >= 0.75 && tgtDist < 850)
+            // Punteria ocasional a pecho superior/cabeza en skill alto
+            if(skill >= 0.7 && tgtDist < 950)
             {
-                headChance = 10;
+                headChance = 18;
                 if(skill >= 0.9)
-                    headChance = 15;
+                    headChance = 28;
 
                 headPos = tgt getEye() - (0,0,7);
                 if(isDefined(tgt.bIsBot) && tgt.bIsBot && isDefined(tgt.stance) && tgt.stance == "crouch")
@@ -6852,13 +7114,13 @@ PezAI_AimTick(now)
                 {
                     if(randomInt(100) < headChance)
                     {
-                        self.pezAimHeadUntil = now + randomIntRange(350, 600);
-                        self.pezAimHeadNext = self.pezAimHeadUntil + randomIntRange(450, 900);
+                        self.pezAimHeadUntil = now + randomIntRange(350, 650);
+                        self.pezAimHeadNext = self.pezAimHeadUntil + randomIntRange(350, 750);
                         targetPos = headPos;
                     }
                     else
                     {
-                        self.pezAimHeadNext = now + 350;
+                        self.pezAimHeadNext = now + 300;
                     }
                 }
             }
@@ -6871,7 +7133,6 @@ PezAI_AimTick(now)
                 {
                     rawDelta = tgt.origin - self.pezTrackPos;
                     rawStep = (rawDelta[0] * (50.0 / dt), rawDelta[1] * (50.0 / dt), 0);
-                    // <= 30u por tick (600 u/s): cubre sniper con 1.4x y descarta respawns/teletransportes
                     if(DistanceSquared((0, 0, 0), rawStep) <= 900.0)
                         tgtStep = rawStep;
                 }
@@ -6880,25 +7141,25 @@ PezAI_AimTick(now)
             self.pezTrackPos = tgt.origin;
             self.pezTrackTime = now;
 
-            // Compensa ~65% del retraso medio del suavizado (hitscan no requiere adelanto por tiempo de vuelo)
-            g = 0.36 + (0.28 * skill);
-            leadTicks = ((2.0 - g) / (2.0 * g)) * 0.65;
-            if(leadTicks > 0.90)
-                leadTicks = 0.90;
+            // Compensacion del retraso del suavizado alineada con smoothGain
+            g = 0.42 + (0.28 * skill);
+            leadTicks = ((2.0 - g) / (2.0 * g)) * 0.85;
+            if(leadTicks > 1.1)
+                leadTicks = 1.1;
 
             leadVec = tgtStep * leadTicks;
-            if(DistanceSquared((0, 0, 0), leadVec) > 256.0) // 16.0^2
-                leadVec = VectorNormalize(leadVec) * 16.0;
+            if(DistanceSquared((0, 0, 0), leadVec) > 484.0) // 22.0^2
+                leadVec = VectorNormalize(leadVec) * 22.0;
 
             targetPos = targetPos + leadVec;
 
-            spread = spread + ((1.0 - skill) * 0.12) + (tgtDist * (0.00035 + ((1.0 - skill) * 0.0004)));
+            spread = spread + (tgtDist * (0.00018 + ((1.0 - skill) * 0.0003)));
 
             if(isDefined(self.pezAcquireTime))
             {
                 acq = now - self.pezAcquireTime;
-                if(acq < 450)
-                    spread = spread + (((450 - acq) / 450.0) * (1.6 * (1.0 - (skill * 0.45))));
+                if(acq < 250)
+                    spread = spread + (((250 - acq) / 250.0) * (0.8 * (1.0 - (skill * 0.5))));
             }
         }
         else if(isDefined(self.pezLastSeenEnt) && self.pezLastSeenEnt == tgt && isDefined(self.pezLastSeenPos) && isDefined(self.pezLastSeenTime) && (now - self.pezLastSeenTime) < 4000)
@@ -6913,26 +7174,31 @@ PezAI_AimTick(now)
                 drift = self.pezLastSeenDisp * (elapsed / 100.0) * 0.6;
 
             targetPos = self.pezLastSeenPos + (0,0,34) + (drift[0], drift[1], 0);
-            spread = spread + 1.2;
+            spread = spread + 0.8;
         }
         else if(isDefined(self.revivalLastAttacker) && self.revivalLastAttacker == tgt && isDefined(self.revivalLastAttackerPos) && isDefined(self.revivalLastAttackerTime) && (now - self.revivalLastAttackerTime) < 4500)
         {
             self.pezTrackEnt = undefined;
             targetPos = self.revivalLastAttackerPos + (0,0,34);
-            spread = spread + 1.5;
+            spread = spread + 1.0;
         }
         else
         {
             self.pezTrackEnt = undefined;
             targetPos = tgt GetTargetablePos();
-            spread = spread + 2.0;
+            spread = spread + 1.4;
         }
     }
 
     targetAngles = vectorToAngles(VectorNormalize(targetPos - eyePos));
     curAngles = self getplayerangles();
 
-    // Diferencia angular normalizada a [-180, 180]
+    // Resta el jitter del tick anterior para que no se acumule como deriva aleatoria
+    if(isDefined(self.pezLastJitterTime) && (now - self.pezLastJitterTime) <= 100 && isDefined(self.pezLastJitterP) && isDefined(self.pezLastJitterY))
+    {
+        curAngles = (curAngles[0] - self.pezLastJitterP, curAngles[1] - self.pezLastJitterY, 0);
+    }
+
     pitchDiff = targetAngles[0] - curAngles[0];
     while(pitchDiff > 180.0) pitchDiff -= 360.0;
     while(pitchDiff < -180.0) pitchDiff += 360.0;
@@ -6941,26 +7207,25 @@ PezAI_AimTick(now)
     while(yawDiff > 180.0) yawDiff -= 360.0;
     while(yawDiff < -180.0) yawDiff += 360.0;
 
-    totalDiff = abs(yawDiff) + abs(pitchDiff);
+    // Giro rapido (hasta 40 deg/tick en skill 1.0; 48 deg/tick si le disparan por la espalda)
+    maxDegPerTick = 18.0 + (22.0 * skill);
+    if(isDefined(self.pezSnapTurnUntil) && now < self.pezSnapTurnUntil && abs(yawDiff) > 25.0)
+        maxDegPerTick = 24.0 + (24.0 * skill);
 
-    // Tope fisico humano por tick (0.05s): ~600 deg/s pico en skill 1.0 (~30 deg/tick)
-    maxDegPerTick = 12.0 + (18.0 * skill);
-    if(isDefined(self.pezSnapTurnUntil) && now < self.pezSnapTurnUntil && abs(yawDiff) > 35.0)
-        maxDegPerTick = 14.0 + (20.0 * skill); // ~34 deg/tick en giro reactivo por la espalda
-
-    // Suavizado proporcional cerca del objetivo (microajuste humano) y velocidad tope en giros largos
-    smoothGain = 0.28 + (0.22 * skill);
-
-    if(abs(yawDiff) > 50.0)
-        smoothGain = 0.75; // En giros amplios manda el tope angular, no el frenado prematuro
+    smoothGain = 0.42 + (0.28 * skill);
+    if(abs(yawDiff) > 40.0)
+        smoothGain = 0.90;
 
     yawStep = Clamp(maxDegPerTick * -1.0, yawDiff * smoothGain, maxDegPerTick);
     pitchStep = Clamp((maxDegPerTick * 0.75) * -1.0, pitchDiff * smoothGain, maxDegPerTick * 0.75);
 
-    // Micro-imprecision transitoria tras giros rapidos (>12 deg en un tick)
     stepMag = abs(yawStep) + abs(pitchStep);
-    if(stepMag > 12.0)
-        spread = spread + ((stepMag / 45.0) * (1.35 - (0.45 * skill)));
+    if(stepMag > 16.0)
+        spread = spread + ((stepMag / 60.0) * (0.75 - (0.35 * skill)));
+
+    // Compensa la perdida de specialty_bulletaccuracy cuando un humano sostiene sniper
+    if(getdvarFloat("perk_weapSpreadMultiplier") < 0.1)
+        spread = spread * 0.45;
 
     newPitch = Clamp(-85.0, curAngles[0] + pitchStep, 85.0);
     newYaw = curAngles[1] + yawStep;
@@ -6968,7 +7233,16 @@ PezAI_AimTick(now)
 
     if(spread > 0 && self.bShooting)
     {
-        angles = (angles[0] + randomfloatrange(spread * -1.0, spread), angles[1] + randomfloatrange(spread * -1.0, spread), 0);
+        jP = randomfloatrange(spread * -1.0, spread);
+        jY = randomfloatrange(spread * -1.0, spread);
+        angles = (Clamp(-85.0, angles[0] + jP, 85.0), angles[1] + jY, 0);
+        self.pezLastJitterP = jP;
+        self.pezLastJitterY = jY;
+        self.pezLastJitterTime = now;
+    }
+    else
+    {
+        self.pezLastJitterTime = 0;
     }
 
     self SetBotAngles(angles);
@@ -7140,8 +7414,8 @@ PezAI_UpdateRetreat(now)
 
     shotFromBehind = (isDefined(self.pezShotFromBehindTime) && (now - self.pezShotFromBehindTime) < 1000);
     retreatThreshold = self.pezRetreatFrac;
-    if(shotFromBehind && retreatThreshold < 0.70)
-        retreatThreshold = 0.70;
+    if(shotFromBehind && retreatThreshold < 0.35)
+        retreatThreshold = 0.35;
 
     if(frac > retreatThreshold)
         return;
@@ -7823,12 +8097,12 @@ PezAI_CalcBotBulletDamage(bot, baseDamage, sMeansOfDeath, sWeapon)
 
     dist = Distance(bot.origin, self.origin);
 
-    // En corta y media-corta distancia (< 450u) no necesita compensacion de dano
-    if (dist <= 450.0)
+    // Sin compensacion a quemarropa (< 250u)
+    if (dist <= 250.0)
         return baseDamage;
 
-    // 1. Factor de distancia normalizado (crece suavemente entre 450u y 2200u)
-    distFactor = (dist - 450.0) / 1750.0;
+    // 1. Factor de distancia normalizado (crece entre 250u y 1700u)
+    distFactor = (dist - 250.0) / 1450.0;
     if (distFactor > 1.0)
         distFactor = 1.0;
 
@@ -7838,35 +8112,41 @@ PezAI_CalcBotBulletDamage(bot, baseDamage, sMeansOfDeath, sWeapon)
         engageRange = bot.maxEngageRange * 1.0;
 
     rangeFactor = engageRange / 1500.0;
-    if (rangeFactor < 0.6)
-        rangeFactor = 0.6;
-    if (rangeFactor > 1.3)
-        rangeFactor = 1.3;
+    if (rangeFactor < 0.65)
+        rangeFactor = 0.65;
+    if (rangeFactor > 1.35)
+        rangeFactor = 1.35;
 
     // 3. Factor de dispersion de cadera (hipfire) segun clase de arma
     spreadFactor = 1.0;
     if (isSubStr(sWeapon, "saw") || isSubStr(sWeapon, "rpd") || isSubStr(sWeapon, "m60e4"))
-        spreadFactor = 1.20; // Ametralladoras ligeras
+        spreadFactor = 1.25; // Ametralladoras ligeras
     else if (IsAnySniperWeapon(sWeapon))
-        spreadFactor = 1.15; // Francotiradores sin mira
+        spreadFactor = 1.20; // Francotiradores sin mira
     else if (isSubStr(sWeapon, "ak47") || isSubStr(sWeapon, "g3") || isSubStr(sWeapon, "m14") || isSubStr(sWeapon, "m4") || isSubStr(sWeapon, "g36c") || isSubStr(sWeapon, "m16"))
-        spreadFactor = 1.05; // Fusiles de asalto
+        spreadFactor = 1.10; // Fusiles de asalto
     else if (isSubStr(sWeapon, "mp5") || isSubStr(sWeapon, "skorpion") || isSubStr(sWeapon, "uzi") || isSubStr(sWeapon, "ak74u") || isSubStr(sWeapon, "p90"))
-        spreadFactor = 0.80; // Subfusiles
+        spreadFactor = 0.85; // Subfusiles
     else if (isSubStr(sWeapon, "winchester") || isSubStr(sWeapon, "m1014"))
-        spreadFactor = 0.60; // Escopetas
+        spreadFactor = 0.65; // Escopetas
 
-    // Bono acumulado moderado y acotado para evitar bajas de 1-2 balas a distancia
-    bonusMult = distFactor * rangeFactor * spreadFactor * 0.45 * scale;
-    if (bonusMult > 0.45)
-        bonusMult = 0.45;
+    // Bono base + distancia (sin el doble * 0.45)
+    bonusRaw = 0.18 + (distFactor * rangeFactor * spreadFactor * 0.55);
+
+    // Compensacion extra cuando un humano sostiene sniper y los bots pierden specialty_bulletaccuracy
+    if (getdvarFloat("perk_weapSpreadMultiplier") < 0.1)
+        bonusRaw = bonusRaw + 0.22;
+
+    bonusMult = bonusRaw * scale;
+    if (bonusMult > 0.85)
+        bonusMult = 0.85;
 
     finalDamage = int(baseDamage * (1.0 + bonusMult));
 
-    // Limite de seguridad para evitar que armas automaticas maten de 1 bala
-    cap = 52;
+    // Limite de seguridad para evitar bajas de 1 bala en armas automaticas
+    cap = 55;
     if (IsAnySniperWeapon(sWeapon))
-        cap = 75;
+        cap = 85;
     if (cap < baseDamage)
         cap = baseDamage;
     if (finalDamage > cap)
@@ -7900,15 +8180,16 @@ PezAI_OnDamaged(eAttacker)
     dir2D = VectorNormalize(toAttacker);
     dot = vectorDot(fwd2D, dir2D);
 
+    self.pezNextScan = 0;
+
     // Ataque por la espalda o fuera del cono frontal
     if(dot < 0.35)
     {
         self.pezShotFromBehindTime = now;
-        self.pezSnapTurnUntil = now + 500;
+        self.pezSnapTurnUntil = now + 700;
         self.pezAmbushReactUntil = now + 800;
-        self.pezNextScan = 0;
         self.pezAcquireTime = now;
-        self.pezReactMs = randomIntRange(200, 290) + int((1.0 - level.pezSkill) * 250.0);
+        self.pezReactMs = randomIntRange(70, 130) + int((1.0 - level.pezSkill) * 160.0);
         self.bestTarget = eAttacker;
         self.bFaceNearestEnemy = true;
         self.dodgeTimer = 0;
@@ -8552,10 +8833,12 @@ PezAI_SpawnProtWatch()
 // Se llama justo al reaparecer: fija hasta cuando dura la proteccion.
 PezAI_SpawnProtOnSpawn()
 {
-    self.pezSpawnProtUntil = 0;
-
     if(IsHumanPlayer(self))
         self.sniperSpeedApplied = false;
+    else if(isDefined(self.bIsBot) && self.bIsBot)
+        self.pezWasDown = true;
+
+    self.pezSpawnProtUntil = 0;
 
     if(!isDefined(level.pezSpawnProtMs) || level.pezSpawnProtMs <= 0)
     {
