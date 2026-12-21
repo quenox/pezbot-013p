@@ -11,7 +11,7 @@ init()
 	if (getdvar("svr_pezbots_dewards") == "")			setdvar("svr_pezbots_dewards", 0);
 	if (getdvar("svr_pezbots_drawdebug") == "")		setdvar("svr_pezbots_drawdebug", 0);
 	if (getdvar("svr_pezbots_skill") == "")			setdvar("svr_pezbots_skill", 1.0);
-	if (getdvar("svr_pezbots_botdmg_scale") == "")	setdvar("svr_pezbots_botdmg_scale", 1.0);
+	if (getdvar("svr_pezbots_botdmg_scale") == "")	setdvar("svr_pezbots_botdmg_scale", 0.9);
 	if (getdvar("svr_pezbots_mode") == "")				setdvar("svr_pezbots_mode", "normal");
 	if (getdvar("svr_pezbots_WPDrawRange") == "")		setdvar("svr_pezbots_WPDrawRange", 1000);
 	if (getdvar("svr_pezbots_XPCheat") == "")			setdvar("svr_pezbots_XPCheat", 0);
@@ -380,7 +380,7 @@ GetTargetablePos()
         return self.origin + (0, 0, 35);
 
     eye = self GetEye();
-    return (eye[0], eye[1], self.origin[2] + ((eye[2] - self.origin[2]) * 0.82));
+    return (eye[0], eye[1], self.origin[2] + ((eye[2] - self.origin[2]) * 0.72));
 }
 
 // resets a bot
@@ -7098,9 +7098,9 @@ PezAI_AimTick(now)
             // Punteria ocasional a pecho superior/cabeza en skill alto
             if(skill >= 0.7 && tgtDist < 950)
             {
-                headChance = 18;
+                headChance = 5;
                 if(skill >= 0.9)
-                    headChance = 28;
+                    headChance = 9;
 
                 headPos = tgt getEye() - (0,0,7);
                 if(isDefined(tgt.bIsBot) && tgt.bIsBot && isDefined(tgt.stance) && tgt.stance == "crouch")
@@ -7114,13 +7114,13 @@ PezAI_AimTick(now)
                 {
                     if(randomInt(100) < headChance)
                     {
-                        self.pezAimHeadUntil = now + randomIntRange(350, 650);
-                        self.pezAimHeadNext = self.pezAimHeadUntil + randomIntRange(350, 750);
+                        self.pezAimHeadUntil = now + randomIntRange(200, 350);
+                        self.pezAimHeadNext = self.pezAimHeadUntil + randomIntRange(1400, 2400);
                         targetPos = headPos;
                     }
                     else
                     {
-                        self.pezAimHeadNext = now + 300;
+                        self.pezAimHeadNext = now + 700;
                     }
                 }
             }
@@ -8080,8 +8080,16 @@ SniperCallback_PlayerDamage(eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDea
         }
     }
 
+    wasAlive = (isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self));
+    isKnifeHit = (wasAlive && IsHumanPlayer(self) && isDefined(sMeansOfDeath) && sMeansOfDeath == "MOD_MELEE");
+
     if (isDefined(level.origCallbackPlayerDamage))
         self [[level.origCallbackPlayerDamage]](eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDeath, sWeapon, vPoint, vDir, sHitLoc, timeOffset);
+
+    if (isKnifeHit && isDefined(self) && (!isAlive(self) || !isDefined(self.sessionstate) || self.sessionstate != "playing" || (isDefined(self.health) && self.health <= 0)))
+    {
+        self playLocalSound("mp_killstreak_heli");
+    }
 }
 
 // Calcula el multiplicador de dano para balas disparadas por bots (no afecta granadas, cuchillo ni humanos)
