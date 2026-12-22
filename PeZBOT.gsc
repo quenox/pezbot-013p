@@ -377,10 +377,10 @@ GetTargetablePos()
     //}
 
     if(isDefined(self.bIsBot) && self.bIsBot && isDefined(self.stance) && self.stance == "crouch")
-        return self.origin + (0, 0, 28);
+        return self.origin + (0, 0, 25);
 
     eye = self GetEye();
-    return (eye[0], eye[1], self.origin[2] + ((eye[2] - self.origin[2]) * 0.62));
+    return (eye[0], eye[1], self.origin[2] + ((eye[2] - self.origin[2]) * 0.55));
 }
 
 // resets a bot
@@ -3859,7 +3859,7 @@ ShootWeapon()
     self freezecontrols(true);
     self.bShooting = false;
 
-    pauseMs = randomIntRange(55, 110) + int((1.0 - skill) * 140.0);
+    pauseMs = randomIntRange(110, 210) + int((1.0 - skill) * 190.0);
     self.pezNextFireTime = gettime() + pauseMs;
     // Conserva el arma real entre rafagas para evitar TakeAllWeapons() constante
     self.pezCombatKeepWeaponUntil = self.pezNextFireTime + 250;
@@ -6496,6 +6496,9 @@ PezAI_InitBotState()
     self.pezCombatCrouchUntil = 0;
     self.pezCombatCrouchCooldown = 0;
     self.pezHeardTime = [];
+    self.pezHighAngleNext = [];
+    self.pezHighAngleRes = [];
+    self.pezHighAngleType = [];
     self.pezAimHeadUntil = 0;
     self.pezAimHeadNext = 0;
     self.pezStrafeUntil = 0;
@@ -6524,6 +6527,9 @@ PezAI_ResetTransient()
     self.pezCombatCrouchUntil = 0;
     self.pezCombatCrouchCooldown = 0;
     self.pezHeardTime = [];
+    self.pezHighAngleNext = [];
+    self.pezHighAngleRes = [];
+    self.pezHighAngleType = [];
     self.pezAimHeadUntil = 0;
     self.pezAimHeadNext = 0;
     self.pezStrafeUntil = 0;
@@ -6680,24 +6686,102 @@ PezAI_ComputeVisible(p)
     eyePos = self GetEyePos();
     targetEye = p GetEyePos();
 
-    // A <= 220u (48400 u^2) detecta presencia en 360 grados si hay linea de vision;
-    // entre 220u y 420u usa vision periferica amplia (-0.15).
-    if(distSq > 48400)
+    pNum = p getEntityNumber();
+    now = gettime();
+    attackedMe = self AttackedMe(p);
+    heardRecently = (isDefined(self.pezHeardTime) && isDefined(self.pezHeardTime[pNum]) && (now - self.pezHeardTime[pNum]) < 1200);
+
+    // Detecta si el objetivo esta sobre el bot con un angulo vertical muy pronunciado
+    deltaZ = targetEye[2] - eyePos[2];
+    horizDist = Distance((eyePos[0], eyePos[1], 0), (targetEye[0], targetEye[1], 0));
+    isHighSteep = (deltaZ > 70.0 && deltaZ > (horizDist * 0.72));
+    isVerySteep = (deltaZ > 110.0 && deltaZ > (horizDist * 1.15));
+
+    // A <= 110u (12100 u^2) detecta presencia cercana en 360 grados si hay linea de vision;
+    // entre 110u y 320u usa vision periferica moderada (0.0).
+    if(distSq > 12100 && !attackedMe && !heardRecently)
     {
-        pNum = p getEntityNumber();
-        heardRecently = (isDefined(self.pezHeardTime) && isDefined(self.pezHeardTime[pNum]) && (gettime() - self.pezHeardTime[pNum]) < 1200);
-        if(!self AttackedMe(p) && !heardRecently)
+        fwdDir = anglestoforward(self getplayerangles());
+        dirToTarget = vectorNormalize(targetEye - eyePos);
+
+        minDot = 0.25;
+        if(distSq < 102400)
+            minDot = 0.0;
+
+        if(vectorDot(fwdDir, dirToTarget) <= minDot)
+            return false;
+    }
+
+    // Dificulta detectar enemigos muy por encima (angulo pronunciado), salvo si disparan o por suerte
+    if(isHighSteep)
+    {
+        if(!isDefined(self.pezHighAngleNext))
         {
-            fwdDir = anglestoforward(self getplayerangles());
-            dirToTarget = vectorNormalize(targetEye - eyePos);
+            self.pezHighAngleNext = [];
+            self.pezHighAngleRes = [];
+            self.pezHighAngleType = [];
+        }
 
-            minDot = 0.15;
-            if(distSq < 176400)
-                minDot = -0.15;
+        // Si el bot ya estaba mirando hacia arriba hacia esa zona, la deteccion es normal
+        curAng = self getplayerangles();
+        curPitch = curAng[0];
+        alreadyLookingUp = (curPitch < -25.0);
 
-            if(vectorDot(fwdDir, dirToTarget) <= minDot)
+        pIsFiringAbove = false;
+        if(isDefined(p.bIsBot) && p.bIsBot)
+            pIsFiringAbove = ((isDefined(p.bShooting) && p.bShooting) || (isDefined(p.bThrowingGrenade) && p.bThrowingGrenade));
+        else
+            pIsFiringAbove = p AttackButtonPressed();
+
+        if(attackedMe)
+        {
+            if(!alreadyLookingUp)
+                self.pezHighAngleType[pNum] = "attacked";
+            else
+                self.pezHighAngleType[pNum] = "normal";
+        }
+        else if(pIsFiringAbove || heardRecently)
+        {
+            // Al disparar desde arriba suele detectarlo, con reaccion distinta
+            if(!alreadyLookingUp)
+                self.pezHighAngleType[pNum] = "firing";
+            else
+                self.pezHighAngleType[pNum] = "normal";
+        }
+        else if(!alreadyLookingUp)
+        {
+            // Sin disparo: un humano mira al frente; solo a veces lo detecta por suerte
+            if(!isDefined(self.pezHighAngleNext[pNum]) || now >= self.pezHighAngleNext[pNum])
+            {
+                luckyChance = 20;
+                if(isVerySteep)
+                    luckyChance = 10;
+
+                if(randomInt(100) < luckyChance)
+                {
+                    self.pezHighAngleRes[pNum] = true;
+                    self.pezHighAngleType[pNum] = "lucky";
+                    self.pezHighAngleNext[pNum] = now + randomIntRange(1800, 2800);
+                }
+                else
+                {
+                    self.pezHighAngleRes[pNum] = false;
+                    self.pezHighAngleType[pNum] = "none";
+                    self.pezHighAngleNext[pNum] = now + randomIntRange(1200, 2000);
+                }
+            }
+
+            if(!self.pezHighAngleRes[pNum])
                 return false;
         }
+        else
+        {
+            self.pezHighAngleType[pNum] = "normal";
+        }
+    }
+    else if(isDefined(self.pezHighAngleType))
+    {
+        self.pezHighAngleType[pNum] = "normal";
     }
 
     if(distSq > 19600 && !SmokeTrace(eyePos, targetEye))
@@ -6773,12 +6857,26 @@ PezAI_NoteSighting(tgt, now)
         self.pezAcqTarget = tgt;
         self.pezAcquireTime = now;
 
-        // Reaccion rapida en skill alto (~80-150 ms visual, ~50-130 ms bajo fuego)
-        react = randomIntRange(80, 150) + int((1.0 - level.pezSkill) * 220.0);
+        // Reaccion humana (~210-340 ms visual en skill 1.0, ~170-270 ms bajo fuego, ~260-420 ms por la espalda)
+        react = randomIntRange(210, 340) + int((1.0 - level.pezSkill) * 280.0);
         if(self AttackedMe(tgt))
-            react = int(react * 0.65);
+            react = int(react * 0.80);
         if(isDefined(self.pezShotFromBehindTime) && (now - self.pezShotFromBehindTime) < 1000)
-            react = randomIntRange(70, 130) + int((1.0 - level.pezSkill) * 160.0);
+            react = randomIntRange(260, 420) + int((1.0 - level.pezSkill) * 240.0);
+
+        // Reaccion distinta cuando el enemigo esta en altura con angulo pronunciado
+        tgtNum = tgt getEntityNumber();
+        if(isDefined(self.pezHighAngleType) && isDefined(self.pezHighAngleType[tgtNum]))
+        {
+            haType = self.pezHighAngleType[tgtNum];
+            if(haType == "lucky")
+                react = int(react * 1.65) + randomIntRange(120, 260);
+            else if(haType == "firing")
+                react = int(react * 1.35) + randomIntRange(70, 160);
+            else if(haType == "attacked")
+                react = int(react * 1.25) + randomIntRange(40, 110);
+        }
+
         self.pezReactMs = react;
     }
 
@@ -6873,7 +6971,7 @@ PezAI_TargetTick()
     needRescan = (!isDefined(self.pezNextScan) || now >= self.pezNextScan || !isDefined(self.bestTarget) || !isDefined(self.bestTarget.sessionstate) || self.bestTarget.sessionstate != "playing");
     if(needRescan)
     {
-        interval = 180 - int(level.pezSkill * 130.0);
+        interval = 240 - int(level.pezSkill * 120.0);
         if(isDefined(level.chopper) && interval > 100)
             interval = 100;
 
@@ -7087,24 +7185,24 @@ PezAI_AimTick(now)
         tgt = self.bestTarget;
         vis = self PezAI_PlayerVisible(tgt, now);
 
-        // Dispersion angular reducida (el hipfire nativo de CoD4 ya aporta dispersion real)
-        spread = 0.45 + ((1.0 - skill) * 2.6);
+        // Dispersion angular humana (evita punteria de laser en skill alto)
+        spread = 1.15 + ((1.0 - skill) * 3.0);
 
         if(vis)
         {
             targetPos = tgt GetTargetablePos();
             tgtDist = Distance(self.origin, tgt.origin);
 
-            // Punteria muy rara a pecho superior/cabeza en skill alto
-            if(skill >= 0.75 && tgtDist < 950)
+            // Punteria extremadamente rara a pecho superior en skill muy alto (reduce headshots)
+            if(skill >= 0.85 && tgtDist < 750)
             {
                 headChance = 1;
-                if(skill >= 0.9)
+                if(skill >= 0.95)
                     headChance = 2;
 
-                headPos = tgt getEye() - (0,0,7);
+                headPos = tgt getEye() - (0,0,10);
                 if(isDefined(tgt.bIsBot) && tgt.bIsBot && isDefined(tgt.stance) && tgt.stance == "crouch")
-                    headPos = tgt.origin + (0,0,39);
+                    headPos = tgt.origin + (0,0,35);
 
                 if(isDefined(self.pezAimHeadUntil) && now < self.pezAimHeadUntil)
                 {
@@ -7112,15 +7210,15 @@ PezAI_AimTick(now)
                 }
                 else if(!isDefined(self.pezAimHeadNext) || now >= self.pezAimHeadNext)
                 {
-                    if(randomInt(100) < headChance)
+                    if(randomInt(250) < headChance)
                     {
-                        self.pezAimHeadUntil = now + randomIntRange(100, 180);
-                        self.pezAimHeadNext = self.pezAimHeadUntil + randomIntRange(4500, 7000);
+                        self.pezAimHeadUntil = now + randomIntRange(80, 140);
+                        self.pezAimHeadNext = self.pezAimHeadUntil + randomIntRange(9000, 14000);
                         targetPos = headPos;
                     }
                     else
                     {
-                        self.pezAimHeadNext = now + 2200;
+                        self.pezAimHeadNext = now + 4500;
                     }
                 }
             }
@@ -7141,15 +7239,15 @@ PezAI_AimTick(now)
             self.pezTrackPos = tgt.origin;
             self.pezTrackTime = now;
 
-            // Compensacion del retraso del suavizado alineada con smoothGain
-            g = 0.42 + (0.28 * skill);
-            leadTicks = ((2.0 - g) / (2.0 * g)) * 0.85;
-            if(leadTicks > 1.1)
-                leadTicks = 1.1;
+            // Compensacion parcial del retraso del suavizado alineada con smoothGain humano
+            g = 0.24 + (0.18 * skill);
+            leadTicks = ((2.0 - g) / (2.0 * g)) * 0.45;
+            if(leadTicks > 0.65)
+                leadTicks = 0.65;
 
             leadVec = tgtStep * leadTicks;
-            if(DistanceSquared((0, 0, 0), leadVec) > 484.0) // 22.0^2
-                leadVec = VectorNormalize(leadVec) * 22.0;
+            if(DistanceSquared((0, 0, 0), leadVec) > 144.0) // 12.0^2
+                leadVec = VectorNormalize(leadVec) * 12.0;
 
             targetPos = targetPos + leadVec;
 
@@ -7158,8 +7256,8 @@ PezAI_AimTick(now)
             if(isDefined(self.pezAcquireTime))
             {
                 acq = now - self.pezAcquireTime;
-                if(acq < 250)
-                    spread = spread + (((250 - acq) / 250.0) * (0.8 * (1.0 - (skill * 0.5))));
+                if(acq < 400)
+                    spread = spread + (((400 - acq) / 400.0) * (1.5 * (1.0 - (skill * 0.4))));
             }
         }
         else if(isDefined(self.pezLastSeenEnt) && self.pezLastSeenEnt == tgt && isDefined(self.pezLastSeenPos) && isDefined(self.pezLastSeenTime) && (now - self.pezLastSeenTime) < 4000)
@@ -7207,17 +7305,20 @@ PezAI_AimTick(now)
     while(yawDiff > 180.0) yawDiff -= 360.0;
     while(yawDiff < -180.0) yawDiff += 360.0;
 
-    // Giro rapido (hasta 40 deg/tick en skill 1.0; 48 deg/tick si le disparan por la espalda)
-    maxDegPerTick = 18.0 + (22.0 * skill);
+    // Giro humano (hasta 22 deg/tick en skill 1.0; 28 deg/tick si le disparan por la espalda)
+    maxDegPerTick = 10.0 + (12.0 * skill);
     if(isDefined(self.pezSnapTurnUntil) && now < self.pezSnapTurnUntil && abs(yawDiff) > 25.0)
-        maxDegPerTick = 24.0 + (24.0 * skill);
+        maxDegPerTick = 14.0 + (14.0 * skill);
 
-    smoothGain = 0.42 + (0.28 * skill);
+    smoothGain = 0.24 + (0.18 * skill);
     if(abs(yawDiff) > 40.0)
-        smoothGain = 0.90;
+        smoothGain = 0.48;
 
     yawStep = Clamp(maxDegPerTick * -1.0, yawDiff * smoothGain, maxDegPerTick);
-    pitchStep = Clamp((maxDegPerTick * 0.75) * -1.0, pitchDiff * smoothGain, maxDegPerTick * 0.75);
+    maxPitchStep = maxDegPerTick * 0.75;
+    if(pitchDiff < -22.0)
+        maxPitchStep = maxPitchStep * 0.65;
+    pitchStep = Clamp(maxPitchStep * -1.0, pitchDiff * smoothGain, maxPitchStep);
 
     stepMag = abs(yawStep) + abs(pitchStep);
     if(stepMag > 16.0)
@@ -7233,7 +7334,8 @@ PezAI_AimTick(now)
 
     if(spread > 0 && self.bShooting)
     {
-        jP = randomfloatrange(spread * -1.0, spread);
+        // En CoD4 pitch positivo apunta hacia abajo; sesgo leve para reducir headshots accidentales
+        jP = randomfloatrange(spread * -0.55, spread);
         jY = randomfloatrange(spread * -1.0, spread);
         angles = (Clamp(-85.0, angles[0] + jP, 85.0), angles[1] + jY, 0);
         self.pezLastJitterP = jP;
@@ -8190,14 +8292,14 @@ PezAI_OnDamaged(eAttacker)
 
     self.pezNextScan = 0;
 
-    // Ataque por la espalda o fuera del cono frontal
+    // Ataque por la espalda o fuera del cono frontal (reaccion humana)
     if(dot < 0.35)
     {
         self.pezShotFromBehindTime = now;
-        self.pezSnapTurnUntil = now + 700;
-        self.pezAmbushReactUntil = now + 800;
+        self.pezSnapTurnUntil = now + 500;
+        self.pezAmbushReactUntil = now + 900;
         self.pezAcquireTime = now;
-        self.pezReactMs = randomIntRange(70, 130) + int((1.0 - level.pezSkill) * 160.0);
+        self.pezReactMs = randomIntRange(260, 420) + int((1.0 - level.pezSkill) * 240.0);
         self.bestTarget = eAttacker;
         self.bFaceNearestEnemy = true;
         self.dodgeTimer = 0;

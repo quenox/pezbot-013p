@@ -1486,7 +1486,7 @@ endGame( winner, endReasonText )
 	{
 		wait ( 2.2 );
 		level notify ( "give_match_bonus" );
-		if ( !playFinalKillcam() )
+		if ( !playFinalKillcam( winner ) )
 			roundEndWait( level.postRoundTime - 2.2, false );
 	}
 	else
@@ -5254,10 +5254,11 @@ Callback_PlayerKilled(eInflictor, attacker, iDamage, sMeansOfDeath, sWeapon, vDi
 	}
 	
 	self.deathTime = getTime();
-	// Final Killcam: guardar datos de la ultima muerte valida
-	if ( !isDefined( level.playingFinalKillcam ) && !isDefined( level.finalKillcamLocked ) && isPlayer( attacker ) && attacker != self && lpattacknum >= 0 )
+	// Final Killcam: guardar la ultima muerte valida por jugador (y global como respaldo)
+	if ( !isDefined( level.playingFinalKillcam ) && !isDefined( level.finalKillcamLocked ) && isPlayer( attacker ) && attacker != self && lpattacknum >= 0 && ( !level.teamBased || attacker.pers["team"] != self.pers["team"] ) )
 	{
-		if ( !level.gameEnded )
+		sameEndFrame = ( isDefined( level.gameEndTime ) && level.gameEndTime == getTime() );
+		if ( !level.gameEnded || sameEndFrame )
 		{
 			fk = spawnStruct();
 			fk.attacker = attacker;
@@ -5272,6 +5273,8 @@ Callback_PlayerKilled(eInflictor, attacker, iDamage, sMeansOfDeath, sWeapon, vDi
 				fk.psOffsetTime = psOffsetTime;
 			else
 				fk.psOffsetTime = 0;
+
+			attacker.lastKillcam = fk;
 			level.finalKillcam = fk;
 
 			if ( level.endGameOnScoreLimit && level.scoreLimit > 0 )
@@ -6029,23 +6032,95 @@ getMostKilled()
 
 
 
-playFinalKillcam()
+getTopScoreboardPlayer()
 {
-	fk = level.finalKillcam;
+	players = level.players;
+	top = undefined;
+
+	for ( i = 0; i < players.size; i++ )
+	{
+		p = players[i];
+		if ( !isDefined( p ) || !isDefined( p.score ) )
+			continue;
+		if ( isDefined( p.pers["team"] ) && p.pers["team"] == "spectator" )
+			continue;
+
+		if ( !isDefined( top ) )
+		{
+			top = p;
+			continue;
+		}
+
+		if ( p.score > top.score )
+			top = p;
+		else if ( p.score == top.score )
+		{
+			pKills = 0;
+			if ( isDefined( p.kills ) )
+				pKills = p.kills;
+			topKills = 0;
+			if ( isDefined( top.kills ) )
+				topKills = top.kills;
+
+			if ( pKills > topKills )
+				top = p;
+			else if ( pKills == topKills )
+			{
+				pDeaths = 0;
+				if ( isDefined( p.deaths ) )
+					pDeaths = p.deaths;
+				topDeaths = 0;
+				if ( isDefined( top.deaths ) )
+					topDeaths = top.deaths;
+
+				if ( pDeaths < topDeaths )
+					top = p;
+			}
+		}
+	}
+
+	return top;
+}
+
+
+isKillcamPlayable( fk, maxArchive )
+{
 	if ( !isDefined( fk ) || !isDefined( fk.attacker ) || fk.attackerNum < 0 )
 		return false;
-
-	preKill = 3.5;
-	postKill = 1.5;
-	maxArchive = 7.0;
 
 	timeSinceDeath = ( getTime() - fk.deathTime ) / 1000.0;
 	if ( timeSinceDeath < 0 )
 		timeSinceDeath = 0;
 
-	// Si no queda al menos 1.0s previo a la muerte dentro del margen, no reproducir basura
-	if ( timeSinceDeath > ( maxArchive - 1.0 ) )
+	return ( timeSinceDeath <= ( maxArchive - 1.0 ) );
+}
+
+
+playFinalKillcam( winner )
+{
+	preKill = 3.5;
+	postKill = 1.5;
+	maxArchive = 7.0;
+
+	// Priorizar la ultima muerte del jugador nro 1 en la tabla de posiciones
+	topPlayer = undefined;
+	if ( !level.teamBased && isDefined( winner ) && isPlayer( winner ) )
+		topPlayer = winner;
+	else
+		topPlayer = getTopScoreboardPlayer();
+
+	fk = undefined;
+	if ( isDefined( topPlayer ) && isDefined( topPlayer.lastKillcam ) && isKillcamPlayable( topPlayer.lastKillcam, maxArchive ) )
+		fk = topPlayer.lastKillcam;
+	else if ( isDefined( level.finalKillcam ) && isKillcamPlayable( level.finalKillcam, maxArchive ) )
+		fk = level.finalKillcam;
+
+	if ( !isDefined( fk ) )
 		return false;
+
+	timeSinceDeath = ( getTime() - fk.deathTime ) / 1000.0;
+	if ( timeSinceDeath < 0 )
+		timeSinceDeath = 0;
 
 	archiveTime = timeSinceDeath + preKill;
 	if ( archiveTime > maxArchive )
