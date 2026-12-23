@@ -2047,8 +2047,9 @@ IsFacingAtTarget(target)
 // CanSeeTarget
 CanSeeTarget()
 {
-    if(!isDefined(self.bestTarget))
+    if(!isDefined(self.bestTarget) || self.bestTarget PezAI_IsSpawnProtected())
     {
+        self.rememberedTarget = undefined;
         return false;
     }
 
@@ -2361,6 +2362,14 @@ TryDamageMemoryPursuit()
 {
     if(!isDefined(self.revivalLastAttackerTime) || self.revivalLastAttackerTime <= 0)
     {
+        return false;
+    }
+
+    if(isDefined(self.revivalLastAttacker) && self.revivalLastAttacker PezAI_IsSpawnProtected())
+    {
+        self.revivalLastAttacker = undefined;
+        self.revivalLastAttackerPos = undefined;
+        self.revivalLastAttackerTime = 0;
         return false;
     }
 
@@ -6646,6 +6655,9 @@ PezAI_IsTeammate(p)
 // Cache de vision por par bot-objetivo (mas reactiva a corta distancia).
 PezAI_PlayerVisible(p, now)
 {
+    if(!isDefined(p) || p PezAI_IsSpawnProtected())
+        return false;
+
     if(!isDefined(self.pezVisTime))
     {
         self.pezVisTime = [];
@@ -6918,6 +6930,9 @@ PezAI_GetTeamSightPos(now)
     if((now - level.pezSightTime[t]) > 6000)
         return undefined;
 
+    if(isDefined(level.pezSightEnt[t]) && level.pezSightEnt[t] PezAI_IsSpawnProtected())
+        return undefined;
+
     return level.pezSightPos[t];
 }
 
@@ -6968,7 +6983,7 @@ PezAI_TargetTick()
 
     now = gettime();
 
-    needRescan = (!isDefined(self.pezNextScan) || now >= self.pezNextScan || !isDefined(self.bestTarget) || !isDefined(self.bestTarget.sessionstate) || self.bestTarget.sessionstate != "playing");
+    needRescan = (!isDefined(self.pezNextScan) || now >= self.pezNextScan || !isDefined(self.bestTarget) || !isDefined(self.bestTarget.sessionstate) || self.bestTarget.sessionstate != "playing" || self.bestTarget PezAI_IsSpawnProtected());
     if(needRescan)
     {
         interval = 240 - int(level.pezSkill * 120.0);
@@ -7008,9 +7023,10 @@ PezAI_ScanThreats(now)
         if(p.sessionstate != "playing")
             continue;
 
-        dSq = DistanceSquared(self.origin, p.origin);
         if(p PezAI_IsSpawnProtected())
-            dSq = dSq + 100000000.0;
+            continue;
+
+        dSq = DistanceSquared(self.origin, p.origin);
 
         slot = candN;
         if(candN >= 6)
@@ -7045,7 +7061,7 @@ PezAI_ScanThreats(now)
     if(isDefined(self.revivalLastAttacker) && isDefined(self.revivalLastAttackerTime) && (now - self.revivalLastAttackerTime) < 2500)
     {
         att = self.revivalLastAttacker;
-        if(isDefined(att) && att != self && isDefined(att.sessionstate) && att.sessionstate == "playing" && !self PezAI_IsTeammate(att))
+        if(isDefined(att) && att != self && isDefined(att.sessionstate) && att.sessionstate == "playing" && !self PezAI_IsTeammate(att) && !att PezAI_IsSpawnProtected())
         {
             foundAtt = false;
             for(c = 0; c < candN; c++)
@@ -7112,15 +7128,12 @@ PezAI_ScanThreats(now)
         if(targetDist <= maxRange || targetDist < 420.0)
             vis = self PezAI_PlayerVisible(p, now);
 
-        isProt = p PezAI_IsSpawnProtected();
-
         if(vis)
         {
             score = score * 0.30;
             if(targetDist < 300.0)
                 score = score * 0.45;
-            if(!isProt)
-                anyVisible = true;
+            anyVisible = true;
         }
         else if(attacked)
         {
@@ -7139,9 +7152,6 @@ PezAI_ScanThreats(now)
 
         if(isDefined(p.health) && p.health < 45)
             score = score * 0.9;
-
-        if(isProt)
-            score = score + 100000.0;
 
         if(score < bestScore)
         {
@@ -7953,9 +7963,10 @@ PezAI_LegacyTargetTick()
 			    player = players[i];
 			    if(self IsEnemy(player) && isdefined(player.sessionstate) && player.sessionstate == "playing")
 			    {
+			        if(player PezAI_IsSpawnProtected())
+                        continue;
+
 			        tempDist = DistanceSquared(self.origin, player.origin);
-                    if(player PezAI_IsSpawnProtected())
-                        tempDist = tempDist + 100000000.0;
 
     // Revival: cachea visibilidad/amenaza en esta pasada.
                     playerAttackedMe = self AttackedMe(player);
