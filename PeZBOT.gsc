@@ -3121,7 +3121,7 @@ PeZBOTMainLoop()
                                             self.vObjectivePos = strafeTarget;
                                             self BotGoal_ClearGoals();
                                             self.pezStrafeUntil = gettime() + 300;
-                                            self BotMove(strafeTarget, self.botwalkspeed * 1.15);
+                                            self BotMove(strafeTarget, 7.6);
                                         }
                                     }
                                     else if(isDefined(level.waypoints) && level.waypointCount > 0)
@@ -4256,13 +4256,13 @@ MonitorMovement()
     if(self.bShooting)
     {
         if(isDefined(level.pezSkill) && level.pezSkill >= 0.6 && isDefined(dist) && dist < 900)
-            self.fMoveSpeed = self.botwalkspeed * 1.05;
+            self.fMoveSpeed = 7.6;
         else
             self.fMoveSpeed = self.botwalkspeed * 0.85;
     }
     else if(isDefined(self.pezStrafeUntil) && gettime() < self.pezStrafeUntil && self.stance != "crouch" && !(isDefined(self.pezRetreating) && self.pezRetreating) && !(isDefined(self.pezAmbushReactUntil) && gettime() < self.pezAmbushReactUntil))
     {
-        self.fMoveSpeed = self.botwalkspeed * 1.15;
+        self.fMoveSpeed = 7.6;
     }
 
     keepCombatWeapon = (isDefined(self.pezCombatKeepWeaponUntil) && gettime() < self.pezCombatKeepWeaponUntil && self.state != "climb" && self.stance != "climb" && !self.bPlantingBomb);
@@ -8137,11 +8137,13 @@ HookSniperDamage()
 */
 SniperCallback_PlayerDamage(eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDeath, sWeapon, vPoint, vDir, sHitLoc, timeOffset)
 {
-	// Proteccion de aparicion (PezAI_SpawnProtInit): ignora dano/retroceso/hitmarker si victima o atacante estan protegidos.
+	// Proteccion de aparicion (PezAI_SpawnProtInit):
+    // 1. La victima protegida sigue siendo inmune a cualquier ataque enemigo.
     if(self PezAI_SpawnProtBlocks(sMeansOfDeath))
         return;
 
-    if(isDefined(eAttacker) && isPlayer(eAttacker) && eAttacker != self && eAttacker PezAI_SpawnProtBlocks(sMeansOfDeath))
+    // 2. El atacante protegido tiene bloqueado todo ataque nuevo, excepto granadas previas a morir y Martirio.
+    if(isDefined(eAttacker) && isPlayer(eAttacker) && eAttacker != self && eAttacker PezAI_SpawnProtBlocksAttack(eInflictor, sMeansOfDeath, sWeapon))
         return;
 
     if (IsHumanPlayer(eAttacker) && isDefined(sWeapon) && IsHumanSniperWeapon(sWeapon))
@@ -8944,6 +8946,9 @@ PezAI_SpawnProtWatch()
         return;
     self.pezSpawnProtWatching = true;
 
+    if(IsHumanPlayer(self))
+        self thread PezAI_SpawnProtWatchGrenades();
+
     for(;;)
     {
         self waittill("spawned_player");
@@ -8951,9 +8956,39 @@ PezAI_SpawnProtWatch()
     }
 }
 
+// Etiqueta cada granada lanzada por un humano indicando si salio antes de morir o durante spawn protection.
+PezAI_SpawnProtWatchGrenades()
+{
+    self endon("disconnect");
+
+    for(;;)
+    {
+        self waittill("grenade_fire", grenade, weaponName);
+        if(!isDefined(grenade))
+            continue;
+
+        if(self PezAI_IsSpawnProtected())
+        {
+            grenade.pezThrownInSpawnProt = true;
+        }
+        else if(isDefined(self.sessionstate) && self.sessionstate == "playing")
+        {
+            grenade.pezPreDeathThrow = true;
+            if(isDefined(self.pezSpawnSeq))
+                grenade.pezThrowSpawnSeq = self.pezSpawnSeq;
+            else
+                grenade.pezThrowSpawnSeq = 0;
+        }
+    }
+}
+
 // Se llama justo al reaparecer: fija hasta cuando dura la proteccion.
 PezAI_SpawnProtOnSpawn()
 {
+    if(!isDefined(self.pezSpawnSeq))
+        self.pezSpawnSeq = 0;
+    self.pezSpawnSeq++;
+
     if(IsHumanPlayer(self))
         self.sniperSpeedApplied = false;
     else if(isDefined(self.bIsBot) && self.bIsBot)
@@ -9211,6 +9246,43 @@ PezAI_SpawnProtBlocks(sMeansOfDeath)
     // el suicidio y las zonas de muerte del mapa siempre deben matar
     if(isDefined(sMeansOfDeath) && (sMeansOfDeath == "MOD_SUICIDE" || sMeansOfDeath == "MOD_TRIGGER_HURT"))
         return false;
+
+    return true;
+}
+
+// true si self (el atacante) tiene bloqueado este dano por estar en spawn protection.
+// Permite granadas lanzadas en una vida anterior y el perk Martirio (frag_grenade_short_mp),
+// manteniendo bloqueados disparos, cuchillo, humo lanzado en spawn protection y cualquier ataque nuevo.
+PezAI_SpawnProtBlocksAttack(eInflictor, sMeansOfDeath, sWeapon)
+{
+    if(!self PezAI_IsSpawnProtected())
+        return false;
+
+    if(isDefined(sMeansOfDeath) && (sMeansOfDeath == "MOD_SUICIDE" || sMeansOfDeath == "MOD_TRIGGER_HURT"))
+        return false;
+
+    if(isDefined(sMeansOfDeath) && (sMeansOfDeath == "MOD_GRENADE_SPLASH" || sMeansOfDeath == "MOD_GRENADE"))
+    {
+        // El humo si puede lanzarse durante spawn protection; bloquear su dano por impacto directo.
+        if(isDefined(sWeapon) && sWeapon == "smoke_grenade_mp")
+            return true;
+
+        // Cualquier granada lanzada mientras ya estaba protegido queda bloqueada.
+        if(isDefined(eInflictor) && isDefined(eInflictor.pezThrownInSpawnProt) && eInflictor.pezThrownInSpawnProt)
+            return true;
+
+        // 1. Granadas lanzadas antes de morir (frag, flash, stun) en una vida anterior.
+        if(isDefined(eInflictor) && isDefined(eInflictor.pezPreDeathThrow) && eInflictor.pezPreDeathThrow)
+        {
+            if(!isDefined(eInflictor.pezThrowSpawnSeq) || !isDefined(self.pezSpawnSeq) || eInflictor.pezThrowSpawnSeq < self.pezSpawnSeq)
+                return false;
+        }
+
+        // 2. Perk Martirio o granada cocinada soltada al morir (el motor usa MagicGrenadeType con frag_grenade_short_mp
+        //    sin disparar grenade_fire; durante spawn protection las frag tienen municion 0).
+        if(isDefined(sWeapon) && (sWeapon == "frag_grenade_mp" || sWeapon == "frag_grenade_short_mp"))
+            return false;
+    }
 
     return true;
 }
