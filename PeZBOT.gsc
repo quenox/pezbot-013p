@@ -102,7 +102,6 @@ init()
     thread HookSniperDamage();
     thread MonitorHumanSnipers();
     thread DisableHelicopterHardpoint();
-    thread InitHumanExtraRpgAmmo();
     // fin gemini sugerencia
 
     // proteccion de aparicion para humanos y bots (ver PezAI_SpawnProtInit)
@@ -9285,85 +9284,4 @@ PezAI_SpawnProtBlocksAttack(eInflictor, sMeansOfDeath, sWeapon)
     }
 
     return true;
-}
-
-InitHumanExtraRpgAmmo()
-{
-    players = getentarray("player", "classname");
-    for (i = 0; i < players.size; i++)
-        players[i] thread WatchHumanExtraRpgAmmo();
-
-    for (;;)
-    {
-        level waittill("connected", player);
-        player thread WatchHumanExtraRpgAmmo();
-    }
-}
-
-WatchHumanExtraRpgAmmo()
-{
-    self endon("disconnect");
-
-    if (isDefined(self.humanRpgWatcherActive))
-        return;
-    self.humanRpgWatcherActive = true;
-
-    for (;;)
-    {
-        self waittill("spawned_player");
-        self thread ApplyHumanExtraRpgAmmo();
-    }
-}
-
-ApplyHumanExtraRpgAmmo()
-{
-    self endon("disconnect");
-    self endon("spawned_player");
-    self endon("death");
-
-    if (!IsHumanPlayer(self))
-        return;
-
-    wait 0.05;
-
-    if (!isDefined(self.sessionstate) || self.sessionstate != "playing" || !isAlive(self))
-        return;
-
-    if (!self hasWeapon("rpg_mp"))
-    {
-        while (isDefined(level.inGracePeriod) && level.inGracePeriod && isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self))
-        {
-            if (self hasWeapon("rpg_mp"))
-                break;
-            wait 0.1;
-        }
-    }
-
-    if (!self hasWeapon("rpg_mp"))
-        return;
-
-    // Espera a que termine la proteccion de aparicion y se restaure la municion antes de dar cohetes extra.
-    while ((self PezAI_IsSpawnProtected() || (isDefined(self.pezSpawnProtWeaponsBlocked) && self.pezSpawnProtWeaponsBlocked)) && isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self))
-    {
-        wait 0.05;
-    }
-
-    if (!isDefined(self.sessionstate) || self.sessionstate != "playing" || !isAlive(self) || !self hasWeapon("rpg_mp"))
-        return;
-
-    //en total se desean 4 cohetes y esto lo cumple
-    self setWeaponAmmoClip("rpg_mp", 1);
-    self setWeaponAmmoStock("rpg_mp", 2);
-    extraRockets = 1;
-
-    while (extraRockets > 0 && isDefined(self.sessionstate) && self.sessionstate == "playing" && isAlive(self) && self hasWeapon("rpg_mp"))
-    {
-        stock = self getWeaponAmmoStock("rpg_mp");
-        if (stock < 2)
-        {
-            self setWeaponAmmoStock("rpg_mp", stock + 1);
-            extraRockets--;
-        }
-        wait 0.1;
-    }
 }
