@@ -9249,8 +9249,18 @@ PezAI_SpawnProtBlocks(sMeansOfDeath)
     return true;
 }
 
+// true si el arma pertenece a una racha de bajas (airstrike o helicoptero).
+PezAI_IsKillstreakWeapon(sWeapon)
+{
+    if(!isDefined(sWeapon))
+        return false;
+
+    weapon = toLower(sWeapon);
+    return (weapon == "artillery_mp" || weapon == "cobra_20mm_mp" || weapon == "cobra_ffar_mp" || weapon == "hind_ffar_mp");
+}
+
 // true si self (el atacante) tiene bloqueado este dano por estar en spawn protection.
-// Permite granadas lanzadas en una vida anterior y el perk Martirio (frag_grenade_short_mp),
+// Permite las rachas de bajas (airstrike y helicoptero), granadas lanzadas en una vida anterior y el perk Martirio (frag_grenade_short_mp),
 // manteniendo bloqueados disparos, cuchillo, humo lanzado en spawn protection y cualquier ataque nuevo.
 PezAI_SpawnProtBlocksAttack(eInflictor, sMeansOfDeath, sWeapon)
 {
@@ -9258,6 +9268,11 @@ PezAI_SpawnProtBlocksAttack(eInflictor, sMeansOfDeath, sWeapon)
         return false;
 
     if(isDefined(sMeansOfDeath) && (sMeansOfDeath == "MOD_SUICIDE" || sMeansOfDeath == "MOD_TRIGGER_HURT"))
+        return false;
+
+    // El airstrike y el helicoptero siguen actuando despues de llamarlos: deben hacer dano
+    // aunque su dueno este en spawn protection (por ejemplo, si murio y reaparecio).
+    if(PezAI_IsKillstreakWeapon(sWeapon))
         return false;
 
     if(isDefined(sMeansOfDeath) && (sMeansOfDeath == "MOD_GRENADE_SPLASH" || sMeansOfDeath == "MOD_GRENADE"))
